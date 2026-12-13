@@ -48,3 +48,60 @@ Cara Laju (Guna Map):
 Kira setiap huruf dalam "listen" guna Map. L = 1, i = 1, s = 1, t = 1, e = 1, n = 1.
 Untuk perkataan kedua "silent", tolak (-1) bagi setiap huruf yang dijumpai dalam Map.
 Lepas habis, tengok Map. Kalau semua nilai jadi 0, maknanya sama (Valid Anagram). Kalau ada yang tinggal (macam -1), maknanya tak sama. Ni O(n).
+
+
+1. Two Pointers (Dua Penunjuk)
+Konsep: Bayangkan kau ada dua orang kat atas jambatan. Sorang mula dari hujung kiri, sorang lagi mula dari hujung kanan. Dorang berjalan menuju ke tengah.
+
+Kegunaan: Selalunya untuk array atau string. Kau guna dua index (pointer) yang bergerak serentak.
+
+Kenapa Power: Ia tukar loop bersarang (O(n²) - lambat) jadi satu loop je (O(n) - laju). Dan kau tak perlu buat array baru (O(1) space).
+
+2. Stack (Timbunan)
+Konsep: LIFO (Last In, First Out). Macam timbunan pinggan kat restoran. Pinggan yang paling last kau letak, tu yang paling first kau ambil. Atau macam butang "Undo" (Ctrl+Z) dalam Microsoft Word.
+
+Kegunaan: Untuk benda yang ada struktur "berlapis" atau "padanan" (contoh: kurungan matematik, sejarah undo, atau fungsi recursive).
+
+Dalam JavaScript: Kau cuma guna array biasa. push() untuk masuk, pop() untuk keluar.
+
+🚀 3 Soalan Latihan (Cara Manusia Faham)
+1. Valid Palindrome
+Masalah: Perkataan yang sama kalau dibaca depan atau belakang (contoh: "racecar"). Tapi kau kena abaikan simbol dan huruf besar/kecil.
+
+Guna Two Pointers:
+
+Letak pointer kiri kat huruf depan, pointer kanan kat huruf belakang.
+
+Bandingkan. Kalau sama, gerak pointer kiri ke kanan (+1), dan pointer kanan ke kiri (-1).
+
+Kalau jumpa yang tak sama (contoh: 'r' vs 'x'), terus return false. Kalau dorang bertemu kat tengah, maknanya true.
+
+Big-O: O(n) sebab cuma baca string sekali je.
+
+2. Valid Parentheses (Kurungan)
+Masalah: Pastikan kurungan (), [], {} tutup dengan betul dan tertib. Contoh: {[()]} (Betul), {[(])} (Salah).
+
+Guna Stack:
+
+Bila jumpa kurungan buka ({, [, (), kau push masuk dalam stack.
+
+Bila jumpa kurungan tutup (}, ], )), kau pop keluar dari stack dan tengok sama ada pasangan dia betul. Kalau salah, return false.
+
+Di hujung loop, kalau stack masih ada barang, maknanya tak tutup habis. Kalau stack kosong, maknanya true.
+
+Big-O: O(n) masa, O(n) space (sebab stack boleh jadi sebesar string tu).
+
+3. Best Time to Buy and Sell Stock
+Masalah: Kau ada senarai harga saham ikut hari. Kau kena beli satu hari, dan jual kat hari lain selepas tu. Cari profit maksimum.
+
+Cara Laju (Greedy / Two Pointers):
+
+Kau tak payah bandingkan semua hari.
+
+Kau cuma perlu jejak "Harga Paling Murah Setakat Ini" (lowest price so far).
+
+Bila kau sampai kat hari seterusnya, kira potensi untung: Harga Hari Ni - Harga Paling Murah.
+
+Kalau untung tu lebih besar dari rekod untung sebelum ni, update rekod untung.
+
+Big-O: O(n) masa, O(1) space (sebab kau cuma simpan 2 nombor: lowest price & max profit).
