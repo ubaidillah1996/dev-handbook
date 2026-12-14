@@ -228,3 +228,63 @@ Salah: Kau tampal string macam ni: "SELECT * FROM users WHERE email = '" + userI
 Kalau hacker taip ' OR 1=1 --, dia boleh login tanpa password!
 
 Betul: Guna Parameterized Queries ($1, $2). Database akan anggap input user tu sebagai data semata-mata, bukan arahan SQL. Prisma buat benda ni secara automatik, tapi kalau kau tulis raw SQL sendiri, kau WAJIB guna parameter.
+
+## Upload and storage ##
+
+1. Macam Mana Fail Bergerak dari Browser ke Server
+Cara Salah (Base64): Kalau kau tukar gambar jadi teks (Base64) dan hantar guna JSON, saiz fail tu akan membengkak 33% dan makan RAM server.
+
+Cara Betul (multipart/form-data): Browser akan pecahkan request tu jadi beberapa bahagian (text fields dan file parts). Kat server, kau guna library macam multer untuk susun balik bahagian-bahagian ni.
+
+2. Memory vs Streaming (Macam Mana Nak Simpan Masa Upload)
+Memory (Buffering): Server tunggu sampai semua fail masuk ke RAM. Kalau 10 orang upload fail 100MB serentak, RAM server kau akan crash (1GB).
+
+Streaming: Fail dihantar sikit-sikit (chunk by chunk) terus ke disk atau S3. Guna RAM sikit je, sesuai untuk fail besar.
+
+3. Jangan Percaya Client (Validation)
+Hacker boleh tipu nama fail, sambungan (extension), dan saiz.
+
+Size Limit: Hadkan saiz (contoh: max 10MB). Kalau tak, orang boleh upload fail 100GB sampai disk penuh.
+
+Magic Bytes: Jangan tengok extension je (contoh: gambar.png). Hacker boleh rename virus.exe jadi gambar.png. Kena baca magic bytes (kod DNA fail tu) untuk pastikan dia betul-betul gambar.
+
+Path Traversal: Jangan guna nama fail yang user bagi sebagai path. Kalau user bagi nama ../../etc/passwd, dia boleh curi fail sistem kau. Guna nama random (UUID) dan simpan nama asal dalam database je.
+
+4. Pisahkan "Fakta" dan "Barang"
+Database (Fakta): Simpan info pasal fail (ID, siapa owner, nama asal, saiz, jenis fail). Database adalah "Buku Katalog".
+
+Storage (Barang): Simpan fail sebenar dalam folder atau S3.
+
+Konsistensi: Kalau fail dah save tapi database fail (Orphan file), kau kena delete balik fail tu. Jangan biar fail tergantung tak bertuan.
+
+5. Local Disk vs S3 (Object Storage)
+Local Disk: Senang, murah. Tapi kalau kau ada 3 server (Load Balancer), server A takde fail yang di-upload kat server B. Ini melanggar 12-Factor App (Stateless).
+
+S3: Semua server boleh akses S3 yang sama. Fail kekal selamat walaupun server mati. Ini dipanggil Backing Service.
+
+6. Download Fail Dengan Selamat
+Ada 2 cara:
+
+Cara A (Stream melalui server): User request, server check hak milik (Auth), lepas tu server hantar fail ke user. Pros: Simple. Cons: Server kena kerja keras.
+
+Cara B (Pre-signed URL): Server check hak milik, lepas tu server minta S3 bagi "Pas VIP" (URL sementara). User guna URL tu download terus dari S3. Pros: Server tak penat. Cons: URL tu mesti expired (contoh: 5 minit) supaya selamat.
+
+7. Response Headers (Benda Kecil Tapi Penting)
+Content-Disposition: attachment: Paksa browser download fail tu, jangan papar dalam browser.
+
+X-Content-Type-Options: nosniff: Larang browser dari "meneka" jenis fail.
+
+Kenapa? Kalau user upload fail HTML yang ada script jahat, dan kau papar dalam browser kau, script tu akan jalan. Ni dipanggil Stored XSS. Paksa download je.
+
+8. Peraturan Vault (Wajib Ingat)
+Kena login (Auth) untuk setiap route fail.
+
+Semak hak milik (Ownership). Kalau bukan hak dia, bagi 404 (Not Found), bukan 403.
+
+Guna nama fail random (UUID).
+
+Hadkan saiz dan jenis fail.
+
+Bila delete, padam dalam database DAN padam fail dalam storage.
+
+Uji: "User B tak boleh akses fail User A".

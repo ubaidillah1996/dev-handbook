@@ -105,3 +105,23 @@ Bila kau sampai kat hari seterusnya, kira potensi untung: Harga Hari Ni - Harga 
 Kalau untung tu lebih besar dari rekod untung sebelum ni, update rekod untung.
 
 Big-O: O(n) masa, O(1) space (sebab kau cuma simpan 2 nombor: lowest price & max profit).
+
+1. Binary Search (Carian Binari)
+Konsep: Bayangkan kau nak cari perkataan "Mango" dalam kamus tebal 1000 muka surat. Kau takkan baca dari muka surat 1. Kau buka tengah-tengah (muka surat 500). Tengok huruf apa. Kalau huruf tu 'M' (depan), kau buang separuh belakang. Ulang sampai jumpa.
+
+Syarat Wajib: Senarai/Array tu MESTI dah tersusun (sorted).
+
+Kelajuan: O(log n). Kalau array 1,000,000, kau cuma perlu teka 20 kali je.
+
+Common Bug: Tersalah letak < vs <= dalam while loop, atau terlupa +1 / -1 (menyebabkan infinite loop).
+
+2. Sliding Window (Tingkap Gelongsor)
+Konsep: Bayangkan kau tengah duduk dalam tren, tengok pemandangan luar. Kau tak perlu pandang seluruh landskap dari mula. Kau cuma "tambah" pokok baru yang masuk dalam tingkap, dan "buang" pokok lama yang dah berlalu.
+
+Kegunaan: Untuk masalah yang melibatkan subarray atau substring (benda yang bersebelahan).
+
+Kelajuan: Tukar O(n²) jadi O(n) (jimat masa gila-gila).
+
+Fixed Window: Saiz tingkap tetap (contoh: kena cari purata 5 nombor). Masuk nombor baru, buang nombor paling lama.
+
+Variable Window: Saiz tingkap berubah. Kembangkan kanan, kalau jumpa masalah, kecutkan kiri.
