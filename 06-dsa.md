@@ -115,6 +115,15 @@ Kelajuan: O(log n). Kalau array 1,000,000, kau cuma perlu teka 20 kali je.
 
 Common Bug: Tersalah letak < vs <= dalam while loop, atau terlupa +1 / -1 (menyebabkan infinite loop).
 
+let left = 0, right = nums.length - 1;
+while (left <= right) {
+  const mid = Math.floor((left + right) / 2);
+  if (nums[mid] === target) return mid;
+  if (nums[mid] < target) left = mid + 1;
+  else right = mid - 1;
+}
+return -1;
+
 2. Sliding Window (Tingkap Gelongsor)
 Konsep: Bayangkan kau tengah duduk dalam tren, tengok pemandangan luar. Kau tak perlu pandang seluruh landskap dari mula. Kau cuma "tambah" pokok baru yang masuk dalam tingkap, dan "buang" pokok lama yang dah berlalu.
 
@@ -125,3 +134,95 @@ Kelajuan: Tukar O(n²) jadi O(n) (jimat masa gila-gila).
 Fixed Window: Saiz tingkap tetap (contoh: kena cari purata 5 nombor). Masuk nombor baru, buang nombor paling lama.
 
 Variable Window: Saiz tingkap berubah. Kembangkan kanan, kalau jumpa masalah, kecutkan kiri.
+
+## Linked List
+
+1. Apa Itu Linked List?
+Konsep: Rantaian nodes. Setiap node pegang satu nilai dan satu pointer ke node seterusnya.
+
+Node terakhir: Pointer dia tunjuk ke null.
+
+Kod asas (JS):
+
+js
+class ListNode {
+  constructor(val, next = null) {
+    this.val = val;
+    this.next = next;
+  }
+}
+Analogi: Macam orang dalam relay race—setiap orang ada nombor (nilai) dan tunjuk ke orang seterusnya. Orang terakhir pegang bendera null (habis).
+
+2. Array vs Linked List
+Ciri	Array	Linked List
+Access by index	O(1)	O(n) — kena jalan dari head
+Insert/delete at front	O(n) — item lain kena shift	O(1)
+Insert/delete after known node	O(n)	O(1)
+Memory	Contiguous (bersebelahan)	Scattered (bertaburan) + pointer overhead
+Kenapa Linked List selalu keluar dalam interview?
+
+Sebab dia uji careful pointer handling (berhati-hati urus pointer).
+
+Bug paling biasa: Terlupa simpan reference sebelum overwrite dia—lepas tu hilang seluruh bahagian list.
+
+3. Dua Teknik Wajib Belajar
+a) Dummy (Sentinel) Node
+Cipta fake node sebelum head.
+
+Kenapa? Supaya kau tak perlu special case untuk node pertama. Semua node jadi sama rata—senang nak handle.
+
+b) Fast and Slow Pointers
+Satu pointer bergerak 1 langkah, satu lagi 2 langkah.
+
+Kalau ada cycle: Mereka akhirnya akan bertemu.
+
+Kalau tiada cycle: Yang laju akan sampai ke end (null).
+
+Bonus: Bila fast sampai ke end, slow akan berada di tengah list.
+
+4. Tiga Soalan Latihan
+1. Reverse Linked List
+Masalah: Terbalikkan list, return head baru.
+
+Approach:
+
+Simpan prev (mula sebagai null) dan curr (mula sebagai head).
+
+Setiap langkah:
+
+Simpan curr.next dulu.
+Tunjuk curr.next ke prev.
+Gerak prev ke curr.
+Gerak curr ke next yang dah disimpan tadi.
+Bila curr jadi null, prev adalah head baru.
+
+Complexity: O(n) time, O(1) space.
+
+Common bug: Terlupa simpan next sebelum overwrite—terus hilang seluruh list yang tinggal.
+
+2. Linked List Cycle
+Masalah: Ada cycle ke tak?
+
+Approach: Fast and slow pointers.
+
+Kalau mereka pernah tunjuk ke node yang sama → ada cycle.
+
+Kalau fast atau fast.next jadi null → tiada cycle.
+
+Complexity: O(n) time, O(1) space.
+
+Alternatif: Guna Set untuk simpan node yang dah dilawati—tapi O(n) space.
+
+3. Merge Two Sorted Lists
+Masalah: Gabungkan dua sorted list jadi satu sorted list.
+
+Approach: Guna dummy node dan tail pointer.
+
+Bandingkan head kedua-dua list.
+
+Sambung yang lebih kecil ke tail, dan gerak ke depan.
+
+Bila satu list habis, sambung seluruh baki list yang satu lagi.
+
+Complexity: O(n + m) time, O(1) extra space.
+

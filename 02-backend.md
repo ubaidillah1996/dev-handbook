@@ -288,3 +288,151 @@ Hadkan saiz dan jenis fail.
 Bila delete, padam dalam database DAN padam fail dalam storage.
 
 Uji: "User B tak boleh akses fail User A".
+
+## Authorization and Share link ##
+
+1. Di Mana Authorization Patut Berlaku
+Authentication = "Siapa kau?" (login).
+
+Authorization = "Apa yang kau dibenarkan buat?" (permission).
+
+Dalam vault kau, soalan kedua ni wajib dijawab pada setiap request yang menyentuh fail. Ia mesti berlaku dalam service layer—bukan di frontend, dan bukan hanya di route.
+
+Dua Model Authorization Biasas:
+Ownership-based: Kau boleh akses resource kalau kau owner dia. Ini yang vault kau guna sekarang: file.ownerId === user.id.
+
+Role-based (RBAC): Permission datang daripada role macam admin, editor, viewer. Ini biasa dalam sistem company. Feature "invited viewers" kau nanti adalah versi kecil RBAC.
+
+Real apps biasanya gabungkan dua-dua: "owner can do everything, a viewer can read, an admin can read anything."
+
+2. Golden Rule: Scope Query Ikut User
+Ada dua cara nak check ownership:
+
+Way A: Load record, lepas tu compare
+text
+file = repository.findById(id)
+if (!file || file.ownerId !== user.id) -> 404
+Way B: Letak owner dalam query itu sendiri
+text
+file = repository.findByIdAndOwner(id, user.id)
+if (!file) -> 404
+Way B lebih selamat. Sebab kalau seseorang lupa if check, data tetap takkan keluar—database takkan pulangkan row user lain. Ini sama macam konsep AND owner_id = ... dalam nota SQL Day 3.
+
+Jangan Percaya Client untuk Identity
+Owner mesti datang dari session (req.user.id), bukan dari request body atau URL.
+
+Terima ownerId dari client adalah classic mistake.
+
+Mass assignment: Satu lagi kesilapan berkaitan—pass seluruh request body ke database dan biar user set field macam role atau ownerId. Kau kena pick allowed fields explicitly (pilih field yang dibenarkan sahaja).
+
+3. 404 atau 403 untuk Fail Orang Lain?
+Plan kau: Return 404 bila fail wujud tapi milik orang lain.
+
+403 cakap "this exists, but you can't have it"—ini mengesahkan ID tu real.
+
+404 tak cakap apa-apa pasal kewujudan fail tu.
+
+Kosnya: Debugging jadi sikit susah, sebab "not found" sekarang cover dua kes. Ramai app terima trade-off ni untuk private resources.
+
+Bila guna 403? Bila user dah tahu resource tu wujud dan cuma takde permission—contoh: viewer cuba delete fail yang di-share dengan dia.
+
+4. Tiga Endpoint Seterusnya
+List: GET /files
+Query sentiasa filter WHERE ownerId = session user.
+
+Select hanya field yang client perlu. Jangan sekali-kali hantar storageKey.
+
+Pagination wajib:
+
+Ada limit dengan hard maximum (contoh: 100).
+
+Guna offset atau cursor.
+
+Tanpa pagination, seorang user dengan 50,000 fail boleh slow down server.
+
+Offset pagination (?page=3&limit=20): senang, tapi lambat pada big tables, dan boleh skip atau repeat item bila data berubah.
+
+Cursor pagination (?after=<last id>): lebih laju dan stabil, tapi sikit susah nak bina.
+
+Sort dalam urutan yang stabil dan predictable (contoh: newest first, dengan id sebagai tiebreaker).
+
+Index pada column yang kau filter dan sort (ownerId, dan mungkin createdAt).
+
+Download: GET /files/:id
+authenticate jalan dulu; 401 kalau tiada session sah.
+
+Load fail scoped to owner (Way B). Kalau takde apa-apa, return 404.
+
+Minta storage interface bagi stream, dan pipe ke response.
+
+Set safe headers:
+
+Content-Type dari stored validated MIME type, bukan dari user input.
+
+Content-Disposition: attachment; filename="..." dengan nama yang sanitized (strip quotes, newlines, dan path characters).
+
+X-Content-Type-Options: nosniff.
+
+Handle stream error: Contohnya, row database wujud tapi bytes hilang. Return clean error, dan log ia.
+
+Delete: DELETE /files/:id
+Scoped lookup yang sama, lepas tu delete.
+
+Ada dua benda nak dibuang: database row dan stored bytes. Dua-dua tak boleh dibuat dalam satu transaction, jadi kau kena pilih order dan terima failure mode dia:
+
+Order	Jika second step fail	Result
+Row first, then bytes	A stored file with no row	Orphan file: wasted space, tapi nobody can access it. Cleanup job can find it later
+Bytes first, then row	A row with no file	Broken record: user still sees it and can't download
+Deleting row first adalah pilihan biasa, sebab database adalah source of truth.
+
+Kalau byte deletion gagal, log supaya orphan boleh dibersihkan nanti.
+
+Return 204 on success.
+
+Deleting something already gone boleh return 404, dan ini konsisten dengan 404 rule kau.
+
+5. Secure Share Links (Preview Phase 4)
+Ini akan dibina kemudian, tapi design dia penting faham sekarang sebab ia gabungkan tokens, hashing, dan expiry.
+
+Idea: Share link adalah URL yang mengandungi secret token. Sesiapa yang pegang URL tu boleh akses satu fail tu sahaja, sehingga ia expire atau revoked.
+
+Design Rules (Semua Point):
+Generate token guna cryptographically secure random generator (crypto.randomBytes(32), encode as base64url). Jangan sekali-kali guna Math.random(), UUIDs yang dibina dari timestamps, atau sequential IDs.
+
+Store hanya hash of the token, macam yang kau dah buat untuk sessions (tokenHash dengan SHA-256). Kalau database leak, nilai yang leak tu tak boleh digunakan sebagai link. Fast hash boleh diterima di sini sebab token tu panjang dan random, bukan macam human password.
+
+Show full link only once, masa ia dicipta.
+
+Setiap link record ada: fileId, tokenHash, expiresAt, revokedAt (atau deleted row), dan optional maxDownloads dan downloadCount.
+
+On every use, check: token hash wujud, tak expired, tak revoked, dan download limit tak exceeded.
+
+Share link bagi akses kepada tepat satu fail. Ia tidak boleh buka seluruh akaun owner.
+
+Creating atau revoking link memerlukan kau jadi owner. Itu satu lagi ownership check.
+
+Add rate limiting pada public link endpoint untuk perlahan guessing dan scraping. Random 256-bit tokens tak boleh realistically diteka, tapi limits tetap melindungi server kau.
+
+Add Referrer-Policy: no-referrer pada download page, supaya token tak leak melalui Referer header bila seseorang klik keluar ke site lain. Keep tokens out of logs too.
+
+Consider short default expiry (contoh: 24 jam atau 7 hari), dan biar owner pilih.
+
+Kenapa Tak Guna File ID Je dalam URL?
+IDs adalah identifiers, bukan secrets.
+
+Authorization tidak sepatutnya bergantung pada ID yang susah diteka.
+
+6. Authorization Checklist (Boleh Guna Semula)
+Untuk setiap endpoint, tanya:
+
+Adakah authentication required? (Patut return 401 kalau tiada).
+
+Whose resource is this, dan macam mana aku tahu caller memiliki dia atau ada grant?
+
+Adakah check dibuat di server, dalam service atau query?
+
+Apa jadi untuk someone else's resource? (404, no details).
+
+Apa yang aku return? Ada internal fields (storageKey, passwordHash, tokenHash)?
+
+Ada test di mana user B cuba sentuh resource user A?
