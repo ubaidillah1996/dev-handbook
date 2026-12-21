@@ -226,3 +226,135 @@ Bila satu list habis, sambung seluruh baki list yang satu lagi.
 
 Complexity: O(n + m) time, O(1) extra space.
 
+1. Binary Tree Basics
+Setiap node ada nilai dan sehingga dua anak (left, right).
+
+js
+class TreeNode {
+  constructor(val, left = null, right = null) {
+    this.val = val;
+    this.left = left;
+    this.right = right;
+  }
+}
+Vocabulary:
+
+root — node paling atas.
+
+leaf — node yang takde anak.
+
+depth / height — bilangan level.
+
+subtree — satu node dan semua yang di bawahnya.
+
+Analogi: Macam folder structure — folder utama (root), subfolder (children), file (leaf). Ni sebab tree memang natural untuk benda berhierarki.
+
+2. Recursion dalam Satu Idea
+Function rekursif handle satu node, dan percaya pada diri sendiri untuk handle rest.
+
+Setiap recursion perlukan base case (bila nak stop). Untuk tree, base case biasanya "node is null".
+
+Analogi: Kau bagi arahan "hitung semua node". Kau kira node ni (1), then suruh diri kau sendiri kira left dan right. Bila node null, kau stop — tu base case.
+
+3. DFS (Depth-First Search)
+Pergi dalam sedalam mungkin dulu, baru bergerak ke sebelah.
+
+Natural untuk tulis dengan recursion — call stack berfungsi sebagai stack.
+
+Tiga order (beza pada bila kau process node):
+
+Order	Urutan	Nota
+Preorder	node, left, right	Process node dulu
+Inorder	left, node, right	Bagi sorted order untuk Binary Search Tree
+Postorder	left, right, node	Process node last
+Kaitan: Kalau kau ada BST (Binary Search Tree), inorder traversal akan bagi nilai dalam sorted order. Ni property penting BST.
+
+4. BFS (Breadth-First Search)
+Visit tree level by level, guna queue (first in, first out).
+
+Algorithm:
+
+Letak root dalam queue.
+
+While queue tak kosong:
+
+Take one out.
+
+Process it.
+
+Add its children.
+
+JavaScript detail penting:
+
+array.shift() buang element pertama, tapi O(n) — sebab rest kena shift left.
+
+Untuk interview problem saiz normal, ni okay.
+
+Tapi mention it, dan tahu bahawa proper queue (index pointer atau linked list) elak cost ni.
+
+Contoh index pointer queue:
+
+js
+const queue = [root];
+let head = 0;
+while (head < queue.length) {
+  const node = queue[head++];
+  // process node, push children
+}
+5. Complexity
+Time: O(n) — setiap node dilawati sekali.
+
+Space:
+
+DFS: O(h) — recursion depth sama dengan tree height.
+
+Balanced tree: O(log n).
+
+Chain (degenerate tree): O(n).
+
+BFS: O(w) — w adalah widest level.
+
+Analogi: DFS macam masuk lubang arnab satu branch dulu; BFS macam sapu level satu-satu.
+
+6. Tiga Soalan Latihan
+1. Maximum Depth of Binary Tree
+Masalah: Return bilangan level.
+
+Approach:
+
+Kalau node null → return 0.
+
+Otherwise → 1 + max(depth(left), depth(right)).
+
+Complexity: O(n) time, O(h) space.
+
+2. Invert Binary Tree
+Masalah: Swap left dan right children pada setiap node.
+
+Approach:
+
+Kalau node null → return null.
+
+Swap dua children (atau recursively invert dulu, then swap).
+
+Return node.
+
+Complexity: O(n) time, O(h) space.
+
+Tip: Draw tree 3–7 node atas kertas dulu, dan trace satu swap dengan tangan. Ni bantu kau nampak apa yang berlaku.
+
+3. Binary Tree Level Order Traversal
+Masalah: Return values level by level. Contoh: [[3],[9,20],[15,7]].
+
+Approach:
+
+BFS dengan queue.
+
+Setiap round:
+
+Record queue.length (saiz current level).
+Process tepat sebanyak itu node ke dalam array.
+Push children dorang.
+Complexity: O(n) time, O(w) space.
+
+Penting: Step "record the level size first" adalah bahagian yang kebanyakan beginner terlepas. Kalau kau tak record size awal, kau tak tahu level boundary — children yang kau push akan mix dengan current level.
