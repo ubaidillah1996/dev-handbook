@@ -436,3 +436,28 @@ Apa jadi untuk someone else's resource? (404, no details).
 Apa yang aku return? Ada internal fields (storageKey, passwordHash, tokenHash)?
 
 Ada test di mana user B cuba sentuh resource user A?
+
+Blok 2: Pangkalan data, async vs sync, pool
+
+EXPLAIN ANALYZE
+
+EXPLAIN tunjuk pelan. EXPLAIN ANALYZE menjalankan query dan tunjuk masa sebenar. Untuk UPDATE atau DELETE, bungkus dalam transaksi dan ROLLBACK, kerana ia betul-betul mengubah data.
+Seq Scan membaca semua baris. Index Scan melompat terus. Pada jadual kecil, perancang Postgres memilih Seq Scan walaupun ada indeks, kerana ia lebih murah. Itu sebab 407 baris tak akan tunjuk faedah indeks. Kita perlu data yang diskala (contoh puluhan ribu baris) supaya perbezaan kelihatan.
+Indeks bukan percuma: ia menambah kos tulis dan ruang. Indeks pada lajur dengan sedikit nilai unik (contoh status dengan 3 nilai) jarang membantu.
+Indeks gabungan: susunan lajur penting. Indeks (a, b) membantu WHERE a = ? dan WHERE a = ? AND b = ?, tetapi tidak WHERE b = ? sahaja.
+JSONB dan GIN: GIN lalai menyokong operator seperti @> (mengandungi), bukan data->>'field' = 'x'. Untuk yang kedua, guna indeks ungkapan B-tree. Jadual scholarships kau ada indeks GIN pada data, tapi penapisan dibuat dalam Python, jadi indeks itu tak dimanfaatkan sama sekali.
+
+N+1: satu query untuk senarai, kemudian satu query lagi untuk setiap baris. 50 baris jadi 51 query. Penyelesaian: satu query dengan JOIN, atau selectinload (satu query tambahan dengan IN) dalam SQLAlchemy.
+
+Pagination: OFFSET 100000 memaksa pangkalan data membaca dan membuang 100000 baris dahulu. Keyset (WHERE (created_at, id) < (...) ORDER BY ... LIMIT 20) melompat terus dan kekal laju. Kelemahannya: tak boleh lompat ke halaman ke-50 sesuka hati.
+
+def vs async def dalam FastAPI (ini mungkin penemuan terbesar dalam capstone):
+
+Endpoint def biasa dijalankan dalam threadpool (lalai kira-kira 40 benang). Panggilan SQLAlchemy sinkron selamat di sini.
+Endpoint async def berjalan terus pada event loop. Kalau di dalamnya ada kerja menyekat (query SQLAlchemy sinkron, kiraan CPU berat), seluruh server membeku untuk semua pengguna sehingga siap.
+Peraturan: async def hanya jika semua yang di dalamnya await sesuatu yang benar-benar async. Kalau tidak, guna def.
+Kerja CPU berat (skor matching dalam Python) tetap tak laju dengan benang akibat GIL. Penyelesaiannya kurangkan kerja (tapis di SQL) atau pindahkan ke proses lain.
+
+Pool sambungan: SQLAlchemy lalai pool_size=5, max_overflow=10, pool_timeout=30. Jadi maksimum 15 sambungan serentak, sedangkan threadpool boleh ada kira-kira 40 benang. Bila banyak permintaan serentak, benang menunggu sambungan dan latency naik. Jangan ubah nombor ini tanpa mengukur dahulu. Postgres sendiri ada max_connections (lalai 100), jadi pool yang terlalu besar pun merugikan.
+
+pg_stat_statements: sambungan Postgres yang merekod bilangan dan masa setiap query. Ia perlu didayakan melalui shared_preload_libraries. Kontena Postgres kita sekarang belum ada tetapan itu, dan kita tambah petang nanti.

@@ -104,3 +104,50 @@ Ia useful hint, bukan goal.
 100% coverage dengan weak assertions lebih teruk daripada 70% dengan meaningful assertions.
 
 Analogi: Baca semua buku dalam perpustakaan tapi tak faham apa-apa—cover 100% tapi tak guna.
+
+Blok 1: Mengukur prestasi
+
+Kenapa purata menipu. Bayangkan 90 permintaan siap dalam 20 ms dan 10 permintaan dalam 2000 ms. Purata ialah 218 ms, tapi 1 daripada 10 pengguna menunggu 2 saat. Sebab itu kita lapor percentile:
+
+p50 (median): pengalaman biasa.
+p95 / p99: pengalaman paling teruk dalam kumpulan biasa (tail latency).
+Lapor sentiasa p50, p95, p99 + throughput (req/s) + kadar ralat. Latency tanpa kadar ralat boleh menipu, kerana server yang menolak semua permintaan dengan cepat nampak sangat laju.
+
+Jenis ujian beban: smoke (pastikan skrip jalan), load (beban biasa), stress (naik sampai pecah), spike (lonjakan mendadak), soak (lama, cari kebocoran memori).
+
+Peraturan benchmark yang jujur (ini yang membezakan "saya rasa lebih laju" dengan bukti):
+
+Ubah satu perkara pada satu masa.
+Jalankan 3 kali, ambil median. Satu larian boleh terkena gangguan Windows.
+Larian pemanas (warm-up) dahulu: cache pangkalan data dan JIT belum panas pada permintaan pertama.
+Data seed yang sama sebelum dan selepas, dan bilangan baris dicatat.
+Catat persekitaran: CPU, RAM, versi Python dan Postgres, --reload mati.
+Tutup aplikasi berat, dan cas laptop. Penjana beban (k6) dan server berkongsi CPU yang sama, jadi nombor mutlak bukan prestasi produksi. Yang bernilai ialah perbandingan sebelum dan selepas. Sebut ini dalam README.
+
+Model beban: VU tertutup (k6 default) menunggu respons sebelum hantar yang seterusnya, jadi server yang perlahan menerima permintaan lebih sedikit dan masalah tersorok. Untuk melihat beratur dengan jujur, k6 ada constant-arrival-rate. Cukup kenal konsep ini buat masa ini.
+
+Skrip k6 minimum (belum dipasang lagi, kita pasang petang nanti):
+
+js
+import http from 'k6/http';
+import { check, sleep } from 'k6';
+
+export const options = {
+  stages: [
+    { duration: '30s', target: 10 },
+    { duration: '1m', target: 10 },
+    { duration: '10s', target: 0 },
+  ],
+  thresholds: {
+    http_req_failed: ['rate<0.01'],
+    http_req_duration: ['p(95)<500'],
+  },
+};
+
+export default function () {
+  const res = http.get('http://127.0.0.1:8000/scholarships?limit=50');
+  check(res, { 'status 200': (r) => r.status === 200 });
+  sleep(1);
+}
+
+thresholds menjadikan ujian lulus atau gagal secara automatik, dan ini berguna untuk CI nanti.

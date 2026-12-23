@@ -522,3 +522,18 @@ Lukis grid kecil di atas kertas (3×3) dan jalankan algoritma dengan tangan.
 Tulis penyelesaian sendiri tanpa melihat kod di atas.
 Selepas jalan, jelaskan dengan kuat dalam satu minit: "Saya imbas grid. Bila jumpa tanah, saya tambah kiraan dan DFS untuk tenggelamkan seluruh pulau."
 Simpan dalam 06-dsa.md, bersama kompleksiti.
+
+DSA: sorting, heap, Top-K
+Isih (sort) ialah O(n log n). Kalau kau hanya perlukan K item teratas daripada n, isih semua membazir.
+Heap (priority queue) menyimpan item paling kecil (atau paling besar) di atas. Masukkan dan keluarkan O(log n).
+Top-K dengan min-heap bersaiz K: untuk setiap item, masukkan ke heap. Kalau heap lebih daripada K, buang yang paling kecil. Selepas habis, heap mengandungi K terbesar. Masa O(n log k), ruang O(k).
+Kaitan dengan capstone: /matching menilai setiap scholarship dan mengisih semuanya, padahal pengguna hanya melihat 20 teratas.
+
+Python sudah ada heapq:
+
+python
+import heapq
+
+nums = [5, 1, 9, 3, 7, 8]
+print(heapq.nlargest(3, nums))   # [9, 8, 7]
+print(heapq.nsmallest(2, nums))  # [1, 3]
