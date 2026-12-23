@@ -358,3 +358,167 @@ Push children dorang.
 Complexity: O(n) time, O(w) space.
 
 Penting: Step "record the level size first" adalah bahagian yang kebanyakan beginner terlepas. Kalau kau tak record size awal, kau tak tahu level boundary — children yang kau push akan mix dengan current level.
+
+1. Apa itu graf?
+
+Graf ialah nod (titik) yang disambung oleh edge (garisan). Contohnya peta jalan: bandar ialah nod, jalan ialah edge.
+
+Satu cara menyimpannya ialah adjacency list, iaitu senarai jiran bagi setiap nod:
+
+js
+const graph = {
+  A: ['B', 'C'],
+  B: ['A', 'D'],
+  C: ['A'],
+  D: ['B'],
+};
+2. Grid ialah graf yang tersembunyi
+
+Dalam soalan grid, awak tak diberi senarai jiran. Awak kira sendiri. Setiap sel (r, c) ialah satu nod, dan jirannya ialah empat sel di sekelilingnya:
+
+           (r-1, c)
+              ↑
+(r, c-1) ← (r, c) → (r, c+1)
+              ↓
+           (r+1, c)
+
+Cara kemas untuk menulisnya ialah tatasusunan arah:
+
+js
+const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]]; // bawah, atas, kanan, kiri
+
+for (const [dr, dc] of dirs) {
+  const nr = r + dr;
+  const nc = c + dc;
+  // nr, nc ialah jiran
+}
+3. Tiga peraturan yang sama dalam semua soalan grid
+Semak sempadan dahulu, sebelum akses grid[nr][nc]. Kalau tidak, awak akan dapat undefined atau ralat.
+Tanda sel yang sudah dilawati, supaya tak berpusing selama-lamanya.
+Semak sama ada sel itu sah (contohnya hanya '1', atau bukan dinding).
+4. DFS: pergi sedalam mungkin
+
+DFS meneroka satu laluan sampai ke hujung, kemudian berundur dan cuba laluan lain. Ia mudah ditulis dengan rekursi. Setiap panggilan mengendalikan satu sel, kemudian memanggil dirinya untuk empat jiran.
+
+Contoh penuh: Number of Islands. Kira berapa kumpulan sel '1' yang bersambung.
+
+js
+function numIslands(grid) {
+  if (grid.length === 0) return 0;
+  const rows = grid.length;
+  const cols = grid[0].length;
+  let count = 0;
+
+  function dfs(r, c) {
+    // kes asas: di luar sempadan, atau bukan tanah
+    if (r < 0 || r >= rows || c < 0 || c >= cols) return;
+    if (grid[r][c] !== '1') return;
+
+    grid[r][c] = '0'; // tanda sudah dilawati (tukar jadi air)
+
+    dfs(r + 1, c);
+    dfs(r - 1, c);
+    dfs(r, c + 1);
+    dfs(r, c - 1);
+  }
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (grid[r][c] === '1') {
+        count++;   // jumpa pulau baharu
+        dfs(r, c); // "tenggelamkan" seluruh pulau itu
+      }
+    }
+  }
+  return count;
+}
+
+Cara ia berfungsi, dengan grid kecil:
+
+1 1 0
+0 1 0
+0 0 1
+Imbas dari kiri atas. (0,0) ialah '1', jadi count = 1, dan DFS bermula.
+DFS dari (0,0) menandakan (0,0), kemudian (0,1), kemudian (1,1). Semua jiran lain ialah air atau di luar sempadan, jadi ia berhenti.
+Imbasan diteruskan. Sel yang tinggal '1' hanyalah (2,2), jadi count = 2, dan DFS menandakannya.
+Jawapan: 2.
+
+Idea utamanya: setiap kali imbasan jumpa '1', itu pasti pulau baharu, kerana pulau lama sudah ditenggelamkan.
+
+Kompleksiti: O(baris × lajur), kerana setiap sel dilawati paling banyak sekali. Ruang O(baris × lajur) dalam kes terburuk, kerana timbunan rekursi.
+
+Amaran: untuk grid yang sangat besar, rekursi boleh melebihi had timbunan JavaScript. Dalam temu duga, sebut bahawa untuk grid besar awak akan guna BFS atau DFS iteratif.
+
+5. BFS: lapis demi lapis
+
+BFS guna queue dan meneroka semua jiran terdekat dahulu, kemudian jiran mereka, dan seterusnya. Kerana itu BFS memberi laluan terpendek pada graf tanpa berat. Ia juga sesuai untuk soalan yang berkaitan "masa" atau "langkah".
+
+Contoh: laluan terpendek dari kiri atas ke kanan bawah. 0 ialah laluan terbuka dan 1 ialah dinding.
+
+js
+function shortestPath(grid) {
+  const rows = grid.length;
+  const cols = grid[0].length;
+  if (grid[0][0] === 1 || grid[rows - 1][cols - 1] === 1) return -1;
+
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const visited = Array.from({ length: rows }, () => Array(cols).fill(false));
+  const queue = [[0, 0, 0]]; // [baris, lajur, langkah]
+  visited[0][0] = true;
+  let head = 0; // penunjuk depan queue
+
+  while (head < queue.length) {
+    const [r, c, steps] = queue[head++];
+
+    if (r === rows - 1 && c === cols - 1) return steps;
+
+    for (const [dr, dc] of dirs) {
+      const nr = r + dr;
+      const nc = c + dc;
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+      if (grid[nr][nc] === 1 || visited[nr][nc]) continue;
+
+      visited[nr][nc] = true; // tanda semasa masuk queue
+      queue.push([nr, nc, steps + 1]);
+    }
+  }
+  return -1; // tiada laluan
+}
+
+Tiga perkara halus yang sering ditanya:
+
+Tanda visited semasa memasukkan ke queue, bukan semasa mengeluarkan. Kalau tidak, sel yang sama boleh masuk queue beberapa kali.
+queue.shift() adalah O(n), kerana semua elemen lain beralih. Penunjuk head mengelakkannya. Untuk soalan temu duga biasa shift() diterima, tetapi sebut bahawa awak tahu perbezaannya.
+Kenapa BFS memberi laluan terpendek? Ia melawati sel mengikut urutan jarak: semua sel berjarak 1, kemudian berjarak 2, dan seterusnya. Kali pertama ia sampai ke sasaran, itulah jarak minimum.
+6. DFS atau BFS?
+Soalan	Pilihan
+Kira kawasan bersambung, tukar warna, tandakan kawasan	DFS (atau BFS, kedua-duanya boleh)
+Laluan terpendek, bilangan langkah minimum	BFS
+Berapa minit sehingga sesuatu merebak	BFS (setiap lapisan ialah satu minit)
+7. Tiga soalan latihan, dengan petunjuk
+
+Saya dah tunjukkan satu contoh DFS dan satu contoh BFS. Awak yang tulis ketiga-tiga ini sendiri:
+
+Flood Fill: tukar warna kawasan bersambung bermula dari satu sel.
+
+Struktur sama dengan DFS di atas, tetapi kes asas ialah "warna sel bukan warna asal".
+Perangkap: kalau warna baharu sama dengan warna asal, DFS akan berpusing selama-lamanya. Semak itu di awal fungsi dan terus pulangkan grid.
+
+Number of Islands: awak dah ada penyelesaian di atas. Tutup kod itu, dan cuba tulis semula dari ingatan selepas satu jam.
+
+Rotting Oranges: berapa minit sehingga semua oren busuk?
+
+Ini BFS dengan banyak titik mula. Masukkan semua oren busuk ke dalam queue dahulu.
+Proses lapis demi lapis. Rakam queue.length di awal setiap pusingan, supaya awak tahu berapa sel dalam lapisan semasa. Satu lapisan ialah satu minit.
+Kira oren segar di awal. Bila oren segar jadi busuk, kurangkan bilangan itu. Kalau ada yang tinggal di akhir, jawapannya -1.
+8. Kesilapan yang paling kerap
+Akses grid[r][c] sebelum semak sempadan.
+Lupa tanda visited, jadi aturcara berpusing selama-lamanya.
+Dalam BFS, tanda visited semasa keluar queue, jadi sel masuk beberapa kali.
+Keliru antara rows dan cols, terutamanya pada grid yang tak persegi.
+Tukar nilai grid asal tanpa sedar, padahal soalan tak membenarkannya. Dalam temu duga, tanya: "Boleh saya ubah grid input?" Kalau tak boleh, guna tatasusunan visited berasingan.
+Cara belajar yang berkesan
+Lukis grid kecil di atas kertas (3×3) dan jalankan algoritma dengan tangan.
+Tulis penyelesaian sendiri tanpa melihat kod di atas.
+Selepas jalan, jelaskan dengan kuat dalam satu minit: "Saya imbas grid. Bila jumpa tanah, saya tambah kiraan dan DFS untuk tenggelamkan seluruh pulau."
+Simpan dalam 06-dsa.md, bersama kompleksiti.
