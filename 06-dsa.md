@@ -537,3 +537,130 @@ import heapq
 nums = [5, 1, 9, 3, 7, 8]
 print(heapq.nlargest(3, nums))   # [9, 8, 7]
 print(heapq.nsmallest(2, nums))  # [1, 3]
+
+DSA: Dynamic Programming (1D) — semua point masuk, guna Bahasa Manusia.
+
+1. Bila DP Boleh Digunakan
+DP sesuai bila ada dua ciri:
+
+Overlapping subproblems — soalan kecil yang sama muncul berulang kali. Contoh: bila kira fib(5), kau terpaksa kira fib(3) banyak kali. Kira semula kerja yang sama = buang masa.
+
+Optimal substructure — jawapan terbaik untuk masalah besar boleh dibina daripada jawapan terbaik masalah kecil. Contoh: cara terbaik naik tangga ke tingkat 5 datang dari cara terbaik ke tingkat 4 atau 3.
+
+Kalau dua ciri ni ada — DP boleh jimat masa yang banyak.
+
+2. Dua Cara Fikir DP
+Top-down (recursion + memoization)
+
+Tulis fungsi rekursif biasa.
+
+Cache hasil setiap subproblem dalam Map/objek — supaya bila soalan sama datang lagi, terus ambil dari cache, tak kira semula.
+
+Analogi: Kau kira satu soalan, tulis jawapan dalam buku nota. Bila soalan sama datang lagi, baca nota — tak kira balik.
+
+Bottom-up (fill table dari kes terkecil)
+
+Mulakan dari kes terkecil (base case).
+
+Isi table / pemboleh ubah satu per satu hingga sampai kes yang kau nak.
+
+Analogi: Bina rumah dari batu bata pertama — setiap baris bergantung pada baris sebelumnya.
+
+3. Resipi DP (Recipe)
+Lima langkah:
+
+Define state — "dp[i] maksudnya apa?" Contoh: dp[i] = bilangan cara naik ke tingkat i.
+
+Tulis recurrence — hubungan antara dp[i] dengan nilai lebih kecil. Contoh: dp[i] = dp[i-1] + dp[i-2].
+
+Set base case — nilai awal yang jelas. Contoh: dp[0] = 1, dp[1] = 1.
+
+Pilih fill order — dari kecil ke besar (bottom-up), atau ikut recursion (top-down).
+
+Baca jawapan — biasanya dp[n], atau pemboleh ubah terakhir.
+
+4. Contoh 1: Fibonacci (Top-Down + Memoization)
+js
+const memo = new Map();
+function fib(n) {
+  if (n <= 1) return n;
+  if (memo.has(n)) return memo.get(n);
+  const v = fib(n - 1) + fib(n - 2);
+  memo.set(n, v);
+  return v;
+}
+Tanpa memoization: fib(n) memanggil fib(n-1) dan fib(n-2), yang masing-masing panggil lagi dua — pokok panggilan membesar secara eksponen. Complexity: O(2^n). Untuk n besar, ini sangat lambat.
+
+Dengan memoization: setiap n dikira sekali sahaja, lepas tu di-cache. Complexity turun jadi O(n).
+
+Kunci: memo.has(n) semak cache dulu sebelum kira.
+
+5. Contoh 2: Climbing Stairs
+Masalah: berapa cara naik ke tingkat n jika setiap langkah boleh 1 atau 2 anak tangga?
+
+js
+function climbStairs(n) {
+  if (n <= 2) return n;
+  let a = 1, b = 2;           // ways for step 1 and step 2
+  for (let i = 3; i <= n; i++) {
+    [a, b] = [b, a + b];      // ways(i) = ways(i-1) + ways(i-2)
+  }
+  return b;
+}
+Recurrence: ways(i) = ways(i-1) + ways(i-2) — sama macam Fibonacci.
+
+Base case: ways(1) = 1, ways(2) = 2.
+
+Optimization: hanya dua nilai terakhir diperlukan (a dan b), jadi space turun dari O(n) ke O(1).
+
+Analogi: Untuk kira ways(i), kau tak perlu simpan semua nilai sebelumnya — cuma dua yang terakhir.
+
+6. Contoh 3: House Robber
+Masalah: diberi senarai wang setiap rumah, cari jumlah maksimum yang boleh dirompak tanpa merompak dua rumah bersebelahan.
+
+js
+function rob(nums) {
+  let prev = 0, curr = 0;     // best up to two houses ago, up to the previous house
+  for (const x of nums) {
+    [prev, curr] = [curr, Math.max(curr, prev + x)]; // skip this house, or take it
+  }
+  return curr;
+}
+State:
+
+prev = jumlah terbaik untuk rumah dua langkah ke belakang.
+
+curr = jumlah terbaik untuk rumah sebelum ni.
+
+Pilihan setiap rumah:
+
+Skip rumah ni → kekalkan curr.
+
+Ambil rumah ni → prev + x (sebab rumah sebelumnya tak boleh diambil).
+
+Pilih yang lebih besar antara dua pilihan tu.
+
+Trace manual [2, 7, 9, 3, 1]
+Rumah	Nilai x	prev (sebelum)	curr (sebelum)	prev + x	max(curr, prev+x)	prev baru	curr baru
+1	2	0	0	2	2	0	2
+2	7	0	2	7	7	2	7
+3	9	2	7	11	11	7	11
+4	3	7	11	10	11	11	11
+5	1	11	11	12	12	11	12
+Jawapan akhir: 12 — dari rumah 2 (7) + rumah 5 (1) = 8? Tak, tunggu — mari semak: rumah 1+3+5 = 2+9+1 = 12. Ya betul, rumah 1, 3, dan 5 (2 + 9 + 1 = 12). Trace ikut curr akhir = 12.
+
+Complexity: O(n) masa, O(1) space — sebab hanya dua pemboleh ubah disimpan.
+
+Ringkasan:
+
+DP guna bila subproblem berulang + optimal substructure.
+
+Top-down = recursion + cache; bottom-up = isi jadual dari kecil ke besar.
+
+Resipi: state → recurrence → base case → fill order → baca jawapan.
+
+Fibonacci: tanpa memo O(2^n), dengan memo O(n).
+
+Climbing Stairs: recurrence Fibonacci, optimize space ke O(1) dengan dua pemboleh ubah.
+
+House Robber: setiap rumah pilih skip atau ambil; trace [2,7,9,3,1] bagi 12 (rumah 1,3,5).
