@@ -928,3 +928,255 @@ API **nipis** yang dibentuk khas untuk **satu client** (contoh: satu BFF untuk a
 | **Long-running** | 202 Accepted + status URL |
 | **Gateway** | Auth, rate limiting, routing di satu tempat |
 | **BFF** | Satu API nipis untuk satu client — frontend buat 1 panggilan, bukan 5 |
+
+Block 2: FastAPI dan SQLAlchemy untuk Prestasi
+1. Dependency Injection dan Sessions
+python
+def get_session():
+    with SessionLocal() as session:
+        yield session   # rolled back and closed when the request ends
+
+@router.get("/scholarships")
+def list_items(session: Session = Depends(get_session)): ...
+Satu session per request. Session bukan thread-safe — jadi jangan sekali-kali share satu session antara requests atau threads.
+
+Cara ia berfungsi: Depends(get_session) panggil fungsi get_session untuk setiap request. Fungsi tu yield session, dan bila request tamat (block with selesai), session di-rollback dan close secara automatik. Jadi setiap request dapat session sendiri — tiada sharing, tiada isu thread safety.
+
+Kenapa penting: Kalau dua request guna session sama serentak, state session boleh bercampur — data dari request A boleh terbawa ke request B, atau session boleh rosak. Ini bug yang susah nak debug.
+
+2. Pydantic di Tepi (Edges)
+Validate input dengan model, dan guna response_model pada output.
+
+python
+class UserResponse(BaseModel):
+    id: int
+    name: str
+    email: str
+    # password_hash TIDAK ada dalam model ni
+Kenapa response_model penting:
+
+Ia filter response — jadi field dalaman macam password_hash tak boleh leak, walaupun database row ada field tu.
+
+Contoh: database row ada password_hash, tapi response_model cuma ada id, name, email → password_hash tak akan dihantar ke client, walaupun awak lupa nak exclude dia secara manual.
+
+Prestasi Pydantic v2:
+
+Pydantic v2 validate dalam compiled code (lebih laju dari v1)
+
+Tapi — serialize huge lists of objects masih kos CPU
+
+Nasihat: Jangan return 20,000 rows semata-mata nak nampak "complete". Ia makan CPU untuk serialize, dan client pun tak perlu semua tu sekali gus. Guna pagination.
+
+3. Push Work ke SQL
+Penemuan terbesar audit awak: /scholarships load semua rows dan filter dalam Python. Ini salah — kerja tu patut dibuat dalam SQL.
+
+Cara betul:
+
+python
+from sqlalchemy import select, func
+
+stmt = select(ScholarshipRow)
+if q:
+    stmt = stmt.where(ScholarshipRow.name.ilike(f"%{q}%"))
+
+total = session.scalar(select(func.count()).select_from(stmt.subquery()))
+rows = session.scalars(
+    stmt.order_by(ScholarshipRow.name, ScholarshipRow.id).limit(limit).offset(offset)
+).all()
+Apa yang berlaku:
+
+Filter dalam SQL — stmt.where(ScholarshipRow.name.ilike(f"%{q}%")) — database yang filter, bukan Python. Database lebih laju untuk ni sebab ia guna index (kalau ada) dan tak perlu hantar semua rows ke Python.
+
+Count dalam SQL — select(func.count()).select_from(stmt.subquery()) — kira total dalam database, bukan len(rows) dalam Python.
+
+Pagination dalam SQL — .limit(limit).offset(offset) — database hantar hanya rows yang perlu.
+
+Susunan stabil — .order_by(ScholarshipRow.name, ScholarshipRow.id) — name mungkin sama, jadi id sebagai tiebreaker untuk susunan stabil (elak rows bertindih antara halaman).
+
+Dua Detail Penting
+Detail 1: ILIKE '%text%' tak boleh guna B-tree index biasa
+
+Sebab ada leading % — database tak boleh guna B-tree index untuk cari "contains" (B-tree sesuai untuk prefix match macam LIKE 'abc%', bukan LIKE '%abc%').
+
+Untuk fast substring search: Awak perlu pg_trgm GIN index (PostgreSQL trigram index). Ia pecahkan string kepada trigram (3-char chunks) dan index tu — jadi ILIKE '%text%' boleh guna index.
+
+sql
+CREATE EXTENSION pg_trgm;
+CREATE INDEX idx_scholarship_name_trgm ON scholarships USING GIN (name gin_trgm_ops);
+Detail 2: Data awak adalah JSONB
+
+GIN index pada JSONB — serve operators macam @> (contains). Contoh: data @> '{"status": "active"}'
+
+Kalau awak filter dengan data->>'field' = 'x' — awak perlu expression index pada expression tu:
+
+sql
+CREATE INDEX idx_data_field ON scholarships ((data->>'field'));
+Nasihat: Check which one your queries use sebelum tambah index. Jangan tambah index yang tak akan digunakan — ia makan ruang dan perlambat writes.
+
+4. Fixing N+1 untuk Counts (Kes list_runs)
+Masalah N+1: Awak ada senarai runs, dan untuk setiap run awak nak kira berapa attempts. Kalau awak buat:
+
+python
+for run in runs:
+    count = session.query(Attempt).filter(Attempt.run_id == run.id).count()
+Itu 1 query untuk runs + N query untuk counts = N+1 queries. Kalau ada 100 runs → 101 queries. Lambat.
+
+Penyelesaian — satu query:
+
+python
+counts = dict(
+    session.execute(
+        select(Attempt.run_id, func.count())
+        .where(Attempt.run_id.in_(run_ids))
+        .group_by(Attempt.run_id)
+    ).all()
+)
+Cara ia berfungsi:
+
+select(Attempt.run_id, func.count()) — pilih run_id dan kiraan
+
+.where(Attempt.run_id.in_(run_ids)) — hanya untuk runs yang kita perlukan (satu IN query)
+
+.group_by(Attempt.run_id) — kumpulkan ikut run_id
+
+Hasil: [(run_id, count), ...] → tukar jadi dict untuk lookup cepat
+
+Satu query instead of one per run. Untuk 100 runs → 2 queries (1 untuk runs, 1 untuk counts) instead of 101.
+
+Relationship Loading Strategies
+Kalau model awak define relationships:
+
+selectinload(Run.attempts) — load children dengan satu extra IN query. Bagus untuk one-to-many (satu run ada banyak attempts).
+
+python
+runs = session.scalars(
+    select(Run).options(selectinload(Run.attempts))
+).all()
+joinedload — guna JOIN. Bagus untuk many-to-one (banyak attempts belong to satu run).
+
+python
+attempts = session.scalars(
+    select(Attempt).options(joinedload(Attempt.run))
+).all()
+load_only(...) — fetch hanya columns yang awak perlu. Kalau awak cuma perlu id dan name, jangan fetch semua columns (terutama kalau ada column besar macam JSONB atau text panjang).
+
+python
+session.scalars(
+    select(Run).options(load_only(Run.id, Run.name))
+).all()
+Bila guna yang mana:
+
+One-to-many → selectinload (2 queries: parent + children)
+
+Many-to-one → joinedload (1 query dengan JOIN)
+
+Perlu subset columns → load_only
+
+5. Transactions dan Bulk Writes
+Commit Sekali Per Unit of Work
+Jangan commit sekali per row — commit sekali per unit of work (satu logical operation).
+
+Kenapa: Setiap commit() adalah disk flush — ia mahal. Kalau awak commit 1000 rows satu-satu, itu 1000 disk flushes. Kalau commit sekali selepas semua → 1 disk flush.
+
+Tapi — kes create_run awak: Kod awak commit per row by design — komen dalam kod kata partial progress should persist. Maksudnya kalau proses rosak separuh jalan, progress yang dah siap kekal dalam database. Ini design choice yang sah — tapi awak kena faham kosnya: setiap commit adalah disk flush.
+
+Nasihat: Untuk banyak inserts — guna bulk insert (satu statement dengan banyak rows) instead of loop.
+
+python
+# Buruk — loop, satu commit per row
+for item in items:
+    session.add(Item(**item))
+    session.commit()
+
+# Baik — bulk insert, satu commit
+session.bulk_insert_mappings(Item, items)
+session.commit()
+
+# Atau guna Core insert
+session.execute(insert(Item), items)
+session.commit()
+Advisory Lock untuk Ingestion
+Ingestion awak guna pg_advisory_xact_lock — ini application-level lock yang released at transaction end.
+
+Cara ia berfungsi:
+
+sql
+SELECT pg_advisory_xact_lock(12345);  -- acquire lock
+-- ... do ingestion work ...
+-- COMMIT or ROLLBACK → lock released automatically
+Kenapa guna: Ia stops two imports running at once. Kalau dua proses cuba import serentak, satu akan tunggu sampai yang lain selesai (transaction commit/rollback).
+
+Kenapa xact_lock (transaction-level) dan bukan session-level: pg_advisory_xact_lock automatik release bila transaction tamat — jadi awak tak perlu manually unlock. Kalau proses crash, lock tetap release (sebab transaction rollback). Ini lebih selamat dari session-level lock yang boleh "leak" kalau proses crash.
+
+6. Finding the Slow Part
+Time Endpoints dengan Middleware
+Middleware kecil yang log duration dan request id untuk setiap request:
+
+python
+@app.middleware("http")
+async def log_duration(request, call_next):
+    start = time.time()
+    response = await call_next(request)
+    duration = time.time() - start
+    logger.info(f"req_id={request.state.req_id} path={request.url.path} duration={duration:.3f}s")
+    return response
+Kenapa request id: Kalau ada banyak requests serentak, request id bagi awak cara korek log untuk request tertentu. Tanpa ia, log bercampur.
+
+echo=True pada Engine
+Set echo=True pada engine dalam test run — awak akan nampak setiap SQL statement yang dihantar:
+
+python
+engine = create_engine(DATABASE_URL, echo=True)
+Kegunaan: Count SQL statements per request. Kalau satu endpoint hantar 50 queries untuk satu request — awak nampak dan tahu ada masalah N+1.
+
+Amaran: Jangan leave echo=True dalam production — ia banyak log dan perlahan.
+
+pg_stat_statements
+Later (bila dah ada traffic) — pg_stat_statements bagi query counts dan times in aggregate.
+
+sql
+CREATE EXTENSION pg_stat_statements;
+
+SELECT query, calls, total_exec_time, mean_exec_time
+FROM pg_stat_statements
+ORDER BY total_exec_time DESC
+LIMIT 10;
+Kegunaan: Tunjuk query mana paling banyak makan masa secara keseluruhan — bukan satu request, tapi aggregate seluruh aplikasi. Bagus untuk cari slow queries yang awak tak perasan.
+
+cProfile untuk CPU-Bound Python
+Untuk CPU-bound Python — cProfile tunjuk function mana yang burn masa:
+
+python
+import cProfile
+cProfile.run('my_function()')
+Kegunaan: Kalau endpoint awak lambat bukan sebab SQL, tapi sebab Python code (contoh: loop besar, sorting dalam Python, serialization) — cProfile tunjuk function mana yang makan masa.
+
+Measure Before Changing Code
+Prinsip penting: Measure before changing code. Jangan optimize based on intuition — intuition awak tak reliable (macam kita belajar dalam video "Measure, Don't Guess"). Profile dulu, baru optimize.
+
+7. Recap: def vs async def
+Blocking calls — sync SQLAlchemy, heavy CPU — belong in plain def endpoints (threadpool) atau dalam run_in_threadpool.
+
+Kenapa?
+async def endpoint berjalan dalam event loop — satu thread. Kalau awak buat blocking call (contoh: session.execute() sync SQLAlchemy) dalam async def, awak block seluruh event loop — semua request lain terhenti sampai call tu siap.
+
+def endpoint (biasa) — FastAPI jalankan dalam threadpool (thread berasingan). Jadi blocking call tak block event loop — request lain boleh terus jalan.
+
+run_in_threadpool — kalau awak perlu async def (contoh: sebab ada await lain) tapi juga perlu buat blocking call:
+
+python
+from fastapi.concurrency import run_in_threadpool
+
+@router.get("/items")
+async def list_items():
+    # blocking call — jalankan dalam threadpool
+    result = await run_in_threadpool(session.execute, stmt)
+    return result
+Check Sebelum Optimize
+Check how matching.py dan chat.py are declared sebelum optimize apa-apa:
+
+Kalau async def tapi guna sync SQLAlchemy → blocking event loop — ini masalah prestasi besar
+
+Kalau def → FastAPI handle dalam threadpool — okay untuk sync SQLAlchemy
+
+Nasihat: Fix declaration dulu sebelum optimize benda lain. Kalau endpoint async def tapi buat blocking calls, ia lebih lambat dari def endpoint biasa — dan semua optimization lain takkan nampak kesan sebab bottleneck utama adalah event loop yang blocked.

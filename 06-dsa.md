@@ -664,3 +664,322 @@ Fibonacci: tanpa memo O(2^n), dengan memo O(n).
 Climbing Stairs: recurrence Fibonacci, optimize space ke O(1) dengan dua pemboleh ubah.
 
 House Robber: setiap rumah pilih skip atau ambil; trace [2,7,9,3,1] bagi 12 (rumah 1,3,5).
+
+# DSA: Backtracking — Penjelasan Penuh
+
+## 📖 Apa Itu Backtracking?
+
+Backtracking ialah teknik bina **penyelesaian langkah demi langkah**. Bila satu laluan **tak boleh berjaya** — kita **tinggalkan** laluan tu **awal**, dan **undo pilihan terakhir** untuk **cuba pilihan seterusnya**.
+
+**Cara mudah faham:** Ia **DFS (Depth-First Search)** atas **pokok pilihan** (tree of choices).
+
+Bayangkan awak sedang **susun atur** sesuatu:
+- Pilih satu benda
+- Teruskan ke depan (explore)
+- Kalau jalan buntu — **undur** (undo), cuba benda lain
+
+**Contoh real-life:** Menyelesaikan **Sudoku** atau **maze**. Awak isi satu kotak, teruskan. Kalau tersekat — padam kotak tu, cuba nombor lain.
+
+---
+
+## 🧩 Template: Choose, Explore, Unchoose
+
+**Tiga langkah asas** dalam setiap backtracking:
+
+1. **Choose** — buat pilihan (tambah ke path)
+2. **Explore** — teruskan rekursi (cuba selesaikan dengan pilihan tu)
+3. **Unchoose** — undo pilihan (buang dari path, supaya boleh cuba pilihan lain)
+
+```javascript
+function backtrack(state) {
+    // Base case: sampai penyelesaian lengkap
+    if (isComplete(state)) {
+        result.push([...state]);  // simpan salinan
+        return;
+    }
+    
+    for (const choice of choices) {
+        state.push(choice);        // CHOOSE
+        backtrack(state);          // EXPLORE
+        state.pop();               // UNCHOOSE
+    }
+}
+```
+
+**Kenapa perlu unchoose?** Sebab `state` (biasanya array `path`) **dikongsi** sepanjang rekursi. Kalau awak tak `pop()` selepas explore, pilihan tu **kekal** dalam path — dan pilihan seterusnya akan **bercampur** dengan yang lama. **Unchoose** pulihkan state ke keadaan **sebelum** pilihan tu.
+
+---
+
+## 🔍 Contoh: Subsets (Semua Subset)
+
+**Masalah:** Diberi array `nums`, pulangkan **semua subset** (termasuk empty set).
+
+Contoh: `nums = [1, 2, 3]`
+Output: `[[], [1], [2], [3], [1,2], [1,3], [2,3], [1,2,3]]` — **8 subsets** (2³)
+
+### Kod
+
+```javascript
+function subsets(nums) {
+  const result = [];
+  const path = [];
+
+  function backtrack(start) {
+    result.push([...path]);          // copy, don't store the live array
+    for (let i = start; i < nums.length; i++) {
+      path.push(nums[i]);            // choose
+      backtrack(i + 1);              // explore
+      path.pop();                    // unchoose
+    }
+  }
+
+  backtrack(0);
+  return result;
+}
+```
+
+### Cara Ia Berfungsi
+
+**Parameter `start`** — ini **kunci**. Ia bagi tahu fungsi **dari indeks mana** boleh pilih seterusnya. Sebab kita nak **subset** (bukan permutation), kita **tak boleh pilih elemen sebelum `start`** — itu akan bagi **duplikat** (contoh: `[2,1]` dan `[1,2]` adalah subset sama).
+
+**Setiap panggilan `backtrack`**:
+1. **Simpan `path` semasa** ke `result` — ini satu subset lengkap
+2. **Loop dari `start`** — cuba setiap elemen sebagai pilihan seterusnya
+3. **Choose** — `path.push(nums[i])`
+4. **Explore** — `backtrack(i + 1)` — rekursi dengan `start = i + 1` (elemen selepas `i`)
+5. **Unchoose** — `path.pop()` — buang elemen, cuba elemen seterusnya
+
+### 🔍 Trace untuk `nums = [1, 2, 3]`
+
+```
+backtrack(0)  path=[]
+  ├─ result: []
+  ├─ i=0: push 1 → path=[1]
+  │   └─ backtrack(1)  path=[1]
+  │       ├─ result: [1]
+  │       ├─ i=1: push 2 → path=[1,2]
+  │       │   └─ backtrack(2)  path=[1,2]
+  │       │       ├─ result: [1,2]
+  │       │       ├─ i=2: push 3 → path=[1,2,3]
+  │       │       │   └─ backtrack(3)  path=[1,2,3]
+  │       │       │       └─ result: [1,2,3]
+  │       │       └─ pop 3 → path=[1,2]
+  │       │   └─ pop 2 → path=[1]
+  │       ├─ i=2: push 3 → path=[1,3]
+  │       │   └─ backtrack(3)  path=[1,3]
+  │       │       └─ result: [1,3]
+  │       │   └─ pop 3 → path=[1]
+  │   └─ pop 1 → path=[]
+  ├─ i=1: push 2 → path=[2]
+  │   └─ backtrack(2)  path=[2]
+  │       ├─ result: [2]
+  │       ├─ i=2: push 3 → path=[2,3]
+  │       │   └─ backtrack(3)  path=[2,3]
+  │       │       └─ result: [2,3]
+  │       │   └─ pop 3 → path=[2]
+  │   └─ pop 2 → path=[]
+  ├─ i=2: push 3 → path=[3]
+  │   └─ backtrack(3)  path=[3]
+  │       └─ result: [3]
+  │   └─ pop 3 → path=[]
+```
+
+Hasil: `[]`, `[1]`, `[1,2]`, `[1,2,3]`, `[1,3]`, `[2]`, `[2,3]`, `[3]` — **8 subsets** ✅
+
+---
+
+## ⚠️ Bug Paling Common: `result.push(path)` Tanpa Copy
+
+```javascript
+// SALAH
+result.push(path);  // ❌
+```
+
+**Kenapa salah:** `path` adalah **array yang sama** yang kita `push`/`pop` sepanjang rekursi. Bila awak `result.push(path)`, awak **simpan rujukan (reference)** ke array tu — **bukan salinan**.
+
+**Akibatnya:**
+- Semua entry dalam `result` **point ke array yang sama**
+- Selepas rekursi tamat, `path` dah **kosong** (sebab semua `pop`)
+- Jadi `result` jadi `[[], [], [], [], [], [], [], []]` — **semua empty**
+
+**Betulkan:**
+
+```javascript
+result.push([...path]);  // ✅ spread operator — buat salinan cetek
+```
+
+**Atau:**
+
+```javascript
+result.push(path.slice());  // ✅ slice() — juga buat salinan
+```
+
+**Konsep penting:** Bila awak simpan **state yang berubah-ubah** (macam `path` dalam backtracking), **sentiasa simpan salinan** — bukan rujukan. Ini prinsip umum dalam JavaScript (dan banyak bahasa lain).
+
+---
+
+## ⚡ Kompleksiti
+
+**Subsets: `O(n · 2^n)`**
+
+**Kenapa:**
+- Ada **`2^n` subsets** (setiap elemen: ada atau tiada — 2 pilihan)
+- Setiap subset **copy** ke `result` — copy kos **sehingga `n`** (saiz subset maksimum)
+- Jadi total: **`2^n × n`** = **`O(n · 2^n)`**
+
+**Ruang:** `O(n)` untuk `path` dan recursion stack (kedalaman maksimum `n`), tambah `O(n · 2^n)` untuk `result` (semua subsets).
+
+**Nota:** Kalau awak tak copy (bug tadi), complexity nampak "lebih baik" — tapi **jawapan salah**. **Jangan trade correctness untuk "prestasi"**.
+
+---
+
+## ✂️ Pruning — Apa Yang Buat Backtracking Praktikal
+
+**Pruning** = **hentikan awal** bila **path semasa tak boleh membawa kepada jawapan**.
+
+Tanpa pruning, backtracking **explore semua cabang** — termasuk yang **jelas tak boleh berjaya**. Ini **membazir**.
+
+**Contoh:** Cari subset yang jumlahnya = `target`.
+
+```javascript
+function subsetSum(nums, target) {
+    const result = [];
+    const path = [];
+    
+    function backtrack(start, sum) {
+        if (sum === target) {
+            result.push([...path]);
+            return;
+        }
+        if (sum > target) return;  // ← PRUNING: dah exceed, tak boleh kurang balik
+        
+        for (let i = start; i < nums.length; i++) {
+            path.push(nums[i]);
+            backtrack(i + 1, sum + nums[i]);
+            path.pop();
+        }
+    }
+    
+    backtrack(0, 0);
+    return result;
+}
+```
+
+**`if (sum > target) return;`** — ini **pruning**. Kalau jumlah dah **melebihi target** (dan semua nombor positif), **tiada cara** untuk kurangkan balik. Jadi **berhenti** — jangan explore cabang tu.
+
+**Tanpa pruning:** Backtracking akan cuba **semua** kombinasi — termasuk yang jelas mustahil. **Dengan pruning:** Ia **potong** cabang yang tak berguna — **jauh lebih laju**.
+
+**Pruning adalah kunci** yang buat backtracking **praktikal** untuk masalah besar. Tanpa ia, backtracking biasanya **terlalu lambat** (exponential tanpa kawalan).
+
+---
+
+## 🔁 Duplicates — Cara Handle
+
+**Masalah:** Kalau `nums` ada **duplikat** (contoh: `[1, 1, 2]`), subsets akan ada **duplikat** (contoh: `[1, 2]` muncul dua kali — dari `1` pertama dan `1` kedua).
+
+**Penyelesaian: Sort dulu, kemudian skip nilai yang sama pada depth yang sama.**
+
+```javascript
+function subsetsWithDup(nums) {
+    nums.sort((a, b) => a - b);  // 1. SORT DULU
+    const result = [];
+    const path = [];
+    
+    function backtrack(start) {
+        result.push([...path]);
+        for (let i = start; i < nums.length; i++) {
+            // 2. SKIP duplikat pada depth yang sama
+            if (i > start && nums[i] === nums[i - 1]) continue;
+            
+            path.push(nums[i]);
+            backtrack(i + 1);
+            path.pop();
+        }
+    }
+    
+    backtrack(0);
+    return result;
+}
+```
+
+**Kenapa perlu sort dulu?** Supaya **duplikat bersebelahan**. Kalau `[1, 1, 2]` tak disort, `1` boleh berada di mana-mana — susah nak detect duplikat.
+
+**Kenapa `i > start && nums[i] === nums[i - 1]`?**
+
+- **`i > start`** — jangan skip elemen **pertama** dalam loop (kalau `i === start`, tiada `i - 1` yang sah dalam loop ni — `nums[i - 1]` mungkin elemen dari level atas)
+- **`nums[i] === nums[i - 1]`** — kalau elemen semasa **sama** dengan elemen sebelumnya dalam loop yang sama — **skip**
+
+**Kenapa skip?** Sebab kalau awak pilih `nums[i]` yang sama dengan `nums[i - 1]` **pada level yang sama**, awak akan dapat **subset yang sama** yang dah dihasilkan oleh `nums[i - 1]`. Jadi skip untuk elak duplikat.
+
+**Trace untuk `[1, 1, 2]`:**
+
+```
+backtrack(0)  path=[]
+  ├─ result: []
+  ├─ i=0: push 1 → path=[1]
+  │   └─ backtrack(1)  path=[1]
+  │       ├─ result: [1]
+  │       ├─ i=1: push 1 → path=[1,1]
+  │       │   └─ backtrack(2)  path=[1,1]
+  │       │       ├─ result: [1,1]
+  │       │       ├─ i=2: push 2 → path=[1,1,2]
+  │       │       │   └─ backtrack(3)  path=[1,1,2]
+  │       │       │       └─ result: [1,1,2]
+  │       │       └─ pop 2 → path=[1,1]
+  │       │   └─ pop 1 → path=[1]
+  │       ├─ i=2: push 2 → path=[1,2]
+  │       │   └─ backtrack(3)  path=[1,2]
+  │       │       └─ result: [1,2]
+  │       │   └─ pop 2 → path=[1]
+  │   └─ pop 1 → path=[]
+  ├─ i=1: nums[1]=1 === nums[0]=1, i>start (1>0) → SKIP! (elak duplikat)
+  ├─ i=2: push 2 → path=[2]
+  │   └─ backtrack(3)  path=[2]
+  │       └─ result: [2]
+  │   └─ pop 2 → path=[]
+```
+
+Hasil: `[]`, `[1]`, `[1,1]`, `[1,1,2]`, `[1,2]`, `[2]` — **6 subsets** (tiada duplikat) ✅
+
+---
+
+## 🎯 Bila Guna Backtracking?
+
+Backtracking sesuai bila:
+- Awak perlu **cari semua penyelesaian** (bukan satu)
+- Ada **banyak pilihan** di setiap langkah
+- Ada **kekangan** yang boleh **prune** cabang
+- **Penyelesaian** dibina **langkah demi langkah**
+
+**Contoh masalah klasik:**
+- **Subsets / Permutations / Combinations**
+- **N-Queens** — letak N ratu atas papan catur tanpa serang
+- **Sudoku solver**
+- **Word search** — cari perkataan dalam grid
+- **Palindrome partitioning** — pecahkan string kepada palindrom
+- **Combination sum** — cari kombinasi yang jumlahnya = target
+
+**Bila TAK guna:**
+- Kalau awak cuma perlu **satu** penyelesaian (dan boleh guna greedy/DP)
+- Kalau masalah ada **overlapping subproblems** (DP lebih efisien)
+- Kalau **state space** terlalu besar tanpa pruning yang berkesan
+
+---
+
+## 💡 Perkara Penting untuk Diingat
+
+1. **Template: choose → explore → unchoose** — tiga langkah asas. Jangan lupa unchoose!
+
+2. **`result.push([...path])`** — sentiasa **copy** state. Jangan simpan rujukan ke array yang berubah.
+
+3. **`start` parameter** — kawal dari mana boleh pilih. Untuk subsets/combinations: `i + 1`. Untuk permutations: guna `used` array.
+
+4. **Pruning** — `if (sum > target) return;` — potong cabang yang tak boleh berjaya. Ini **kunci** yang buat backtracking praktikal.
+
+5. **Duplicates** — **sort dulu**, kemudian skip `nums[i] === nums[i - 1]` bila `i > start`.
+
+6. **Complexity** — biasanya **exponential** (`O(n · 2^n)` untuk subsets, `O(n!)` untuk permutations). Pruning kurangkan, tapi tak ubah worst case.
+
+7. **Backtracking = DFS + undo** — fikir sebagai **pokok pilihan**. Setiap node = satu state. Setiap edge = satu pilihan.
+
+8. **Konsep "state"** — `path` adalah state semasa. `start` adalah constraint. `result` adalah output. Fahami peranan setiap satu.
