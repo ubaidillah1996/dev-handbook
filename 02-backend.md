@@ -704,3 +704,227 @@ Tapi attacker boleh fake header tu kalau kau percaya blindly.
 --no-proxy-headers = default yang selamat — jangan percaya header proxy secara automatik.
 
 Ringkasan: Caching = tukar freshness untuk speed; ada 4 tempat cache; pattern biasa cache-aside; bahagian susah = invalidation, cache key mesti ada semua input, stampede, in-process cache pecahkan scaling; ukur hit ratio; jangan cache data exact atau yang belum diukur. Rate limiting = pilih algoritma ikut trade-off; limiter kau kena pindah ke shared store; sentiasa 429 + Retry-After; jangan percaya X-Forwarded-For secara buta.
+
+# Block 1: API Design Patterns — Penjelasan Penuh
+
+## 1. Pagination (Penomboran Halaman)
+
+Bila API pulangkan senarai panjang (contoh: 10,000 produk), kita tak boleh hantar semua sekali gus. Kita pecahkan kepada "halaman" (pages). Ada dua cara utama:
+
+### a) Offset Pagination — Mudah tapi ada masalah
+
+Cara biasa: `?page=1&limit=20`, atau `?offset=0&limit=20`.
+
+**Cara ia berfungsi:** Server ambil 20 baris, langkau (skip) `offset` baris pertama.
+
+**Masalahnya:**
+- `OFFSET 100000` bermaksud database **baca 100,000 baris dan buang** sebelum sampai ke baris yang kita nak. Itu membazir dan jadi makin perlahan bila halaman makin dalam.
+- Kalau data berubah antara dua request (contoh: ada item baru ditambah atau dipadam), item boleh **tertinggal** atau **berulang** antara halaman. Sebab offset cuma kira "langkau N baris", bukan "sambung dari mana aku berhenti".
+
+### b) Keyset Pagination — Cepat tapi tak boleh "lompat"
+
+Guna "kunci" (key) dari baris terakhir yang kita nampak:
+
+```sql
+WHERE (created_at, id) < (:last_created, :last_id)
+ORDER BY created_at DESC, id DESC
+LIMIT 20
+```
+
+**Cara ia berfungsi:** Instead of "langkau 100,000 baris", kita cakap "beri aku baris selepas baris terakhir yang aku nampak". Database guna index untuk terus lompat ke situ — **tak perlu baca dan buang baris**.
+
+**Kelebihan:** Kekal laju walaupun jadual ada berjuta baris.
+
+**Kelemahan:** Tak boleh lompat ke "page 50" terus — kena ikut urutan. Sebab kunci bergantung pada baris terakhir, jadi awak kena tahu baris terakhir halaman 49 dulu.
+
+### c) Total Count — Mahal, guna bila perlu
+
+Untuk tunjuk "Page 1 of 234", awak perlu tahu jumlah keseluruhan. Itu perlukan query `COUNT(*)` yang **mahal** pada jadual besar (database kena kira semua baris).
+
+**Nasihat:** Hantar `total` hanya kalau client memang perlukan. Kalau tak, jangan buat.
+
+### d) Dua Peraturan Wajib
+
+- **Sentiasa hadkan `limit`** — jangan bagi client minta 1,000,000 baris sekali gus. Cap pada nilai munasabah (contoh: max 100).
+- **Sentiasa guna susunan stabil dengan tiebreaker unik** — contoh `ORDER BY created_at DESC, id DESC`. Kenapa perlu `id`? Sebab `created_at` boleh sama (dua rekod dibuat pada milisaat sama). Tanpa tiebreaker, database boleh pulangkan susunan berbeza antara halaman → **halaman bertindih** (item sama muncul dua kali, atau item hilang).
+
+---
+
+## 2. Filtering dan Sorting
+
+### Sorting — Guna Whitelist
+
+Client boleh minta `?sort=created_at&order=desc`. Tapi **jangan sekali-kali** masukkan nilai mentah dari client terus ke `ORDER BY`:
+
+```sql
+-- BAHAYA! Jangan buat ni:
+ORDER BY {user_input}
+```
+
+Sebabnya:
+- **SQL injection** — client boleh masukkan kod SQL jahat.
+- **Prestasi** — client boleh sort pada kolum yang tak ada index, jadi query jadi perlahan.
+
+**Cara betul:** Ada senarai putih (whitelist) kolum yang dibenarkan. Kalau client minta kolum lain, tolak.
+
+```python
+ALLOWED_SORT = {"created_at", "name", "price"}
+if sort not in ALLOWED_SORT:
+    return 400
+```
+
+Whitelist juga secara automatik menghalang sorting pada kolum tanpa index.
+
+### Filtering — Validate dengan Schema
+
+Setiap filter (contoh `?status=active&min_price=100`) kena disahkan dengan **schema** (dalam capstone awak: Pydantic). Kalau ada nilai tak dikenali atau salah format, **tolak dengan 400 atau 422**.
+
+Kenapa? Sebab:
+- Elak query pelik yang boleh sebabkan ralat atau perlahan.
+- Beri mesej ralat yang jelas kepada client.
+- Konsisten — semua endpoint guna peraturan sama.
+
+---
+
+## 3. Idempotency Keys (Untuk POST yang Tak Boleh Berlaku Dua Kali)
+
+**Masalah:** Bayangkan client hantar POST untuk buat pembayaran. Response hilang sebab timeout. Client tak tahu sama ada pembayaran berjaya atau tidak. Jadi client **retry** — dan sekarang pembayaran berlaku **dua kali**. Teruk!
+
+**Penyelesaian:** Client hantar header `Idempotency-Key: <uuid>` bersama request. Kalau response hilang, client retry dengan **key yang sama**.
+
+**Cara server berfungsi:**
+
+1. Server simpan: key, hash body request, dan response.
+2. Kalau request datang lagi dengan **key sama + body sama** → server pulangkan **response yang disimpan** tanpa buat kerja lagi. (Pembayaran tak berlaku dua kali.)
+3. Kalau request datang dengan **key sama tapi body berbeza** → server pulangkan **409 atau 422** (konflik). Sebab client mungkin tersilap guna key untuk request lain.
+
+**Asal:** Stripe yang popularize pattern ni. Ia penting untuk:
+- **Pembayaran** — jangan cas customer dua kali.
+- **Pesanan (orders)** — jangan buat order berganda.
+- **Apa-apa POST** di mana timeout buat client retry.
+
+---
+
+## 4. Optimistic Concurrency (Capstone Awak Dah Guna Ni)
+
+**Masalah:** Dua tab edit profile yang sama. Tab A simpan dulu. Tab B simpan kemudian — dan **menimpa (overwrite)** perubahan Tab A tanpa sedar. Data hilang senyap-senyap.
+
+**Cara optimistic:** Setiap rekod ada kolum `version`. Client hantar `If-Match: <version>` bersama update.
+
+- Tab A update dengan version `5` → berjaya, version jadi `6`.
+- Tab B update dengan version `5` → server nampak version dah `6`, **mismatch** → pulangkan **412 atau 409**.
+
+Tab B tahu ada konflik, dan boleh muat semula data terkini.
+
+**Banding dengan pessimistic locking:** `SELECT ... FOR UPDATE` — kunci baris supaya penulis lain kena tunggu. Ini **block** penulis lain.
+
+**Bila guna yang mana:**
+- **Optimistic** — bila konflik **jarang** (kebanyakan aplikasi web). Tiada blocking, lebih laju.
+- **Pessimistic** — bila konflik **kerap** (contoh: sistem tempahan tiket). Blocking berbaloi untuk elak retry berulang.
+
+---
+
+## 5. Versioning (Pengurusan Versi API)
+
+**Apa yang selamat:** **Tambah** field baru — biasanya selamat, client lama abaikan field yang tak dikenali.
+
+**Apa yang pecahkan client:**
+- **Buang** field
+- **Tukar nama** field
+- **Tukar jenis** (contoh: string → integer)
+
+**Dua pilihan utama:**
+
+1. **URL versioning** — `/v1/products`, `/v2/products`. Mudah nampak, senang faham.
+2. **Header versioning** — `Accept: application/vnd.api.v2+json`. URL lebih bersih, tapi **senang terlepas pandang** (client mungkin tak sedar versi berubah).
+
+**Amalan terbaik:**
+- Jalankan **dua versi serentak** untuk tempoh peralihan.
+- Beri client **notis deprecation** (contoh: "v1 akan ditutup pada 1 Jan 2027").
+
+---
+
+## 6. Errors (Ralat)
+
+**Satu bentuk konsisten** untuk semua ralat. Contoh yang vault awak dah guna:
+
+```json
+{
+  "error": {
+    "code": "PROFILE_NOT_FOUND",
+    "message": "Profile with id 123 does not exist",
+    "details": { "id": 123 }
+  }
+}
+```
+
+**Kenapa bentuk konsisten penting:**
+- **`code`** — machine-readable, client boleh buat keputusan berdasarkan kod (contoh: retry kalau `RATE_LIMITED`).
+- **`message`** — human-readable, untuk pembangun faham apa jadi.
+- **`details`** — maklumat tambahan (field mana yang salah, dsb.).
+
+**Peraturan keras:** **Jangan sekali-kali** bocorkan:
+- **Stack traces** — dedahkan struktur kod, fail, baris.
+- **Teks SQL** — dedahkan schema database, boleh bantu penyerang.
+
+Maklumat tu untuk log dalaman sahaja, bukan untuk client.
+
+---
+
+## 7. Long-Running Work (Kerja Yang Ambil Masa Lama)
+
+Kalau request ambil masa lama (contoh: generate laporan besar, proses video), jangan buat client tunggu.
+
+**Pattern:** Server pulangkan **202 Accepted** serta-merta, bersama **status URL**:
+
+```json
+{
+  "status": "processing",
+  "status_url": "/jobs/abc123/status"
+}
+```
+
+Client kemudian **poll** status URL tu sampai siap. (Ini topik Day 9 dalam kursus awak.)
+
+**Kenapa 202?** Sebab 200 bermaksud "dah siap, ini hasilnya". 202 bermaksud "aku terima, tapi belum siap — pergi semak status".
+
+---
+
+## 8. Gateway dan BFF (Backend for Frontend)
+
+### API Gateway
+
+Satu "pintu masuk" di depan semua servis. Dia handle **shared concerns** yang sama untuk semua servis:
+- **Auth** — sahkan token sekali di gateway, bukan di setiap servis.
+- **Rate limiting** — hadkan berapa banyak request client boleh buat.
+- **Routing** — hantar request ke servis yang betul (`/users` → user service, `/orders` → order service).
+
+**Faedah:** Servis individu tak perlu ulang logik yang sama. Satu tempat untuk urus auth, rate limit, dsb.
+
+### BFF (Backend for Frontend)
+
+API **nipis** yang dibentuk khas untuk **satu client** (contoh: satu BFF untuk app mobile, satu lagi untuk web).
+
+**Masalah yang dia selesaikan:** Tanpa BFF, frontend mungkin perlu buat **5 panggilan** berasingan untuk bina satu skrin (profil + pesanan + notifikasi + ...). Dengan BFF, frontend buat **satu panggilan**, dan BFF yang gabungkan semua data dari servis belakang.
+
+**Faedah:** Frontend lebih ringkas, kurang round-trip, payload dibentuk tepat untuk keperluan skrin tu.
+
+---
+
+## Ringkasan Pantas
+
+| Topik | Inti Pati |
+|-------|-----------|
+| **Offset pagination** | Mudah, tapi perlahan bila offset besar & boleh skip/ulang item |
+| **Keyset pagination** | Laju walaupun jadual besar, tapi tak boleh lompat halaman |
+| **Total count** | Mahal (`COUNT(*)`) — hantar hanya bila perlu |
+| **Limit + stable sort** | Wajib: cap limit, guna tiebreaker `id` |
+| **Sorting** | Whitelist kolum sahaja — elak SQL injection & sort pada kolum tanpa index |
+| **Filtering** | Validate dengan schema, tolak nilai salah dengan 400/422 |
+| **Idempotency key** | POST selamat dari retry berganda — simpan key + hash body + response |
+| **Optimistic concurrency** | `If-Match` + version column — elak overwrite senyap |
+| **Versioning** | Tambah field selamat; buang/tukar nama/tukar jenis pecahkan client |
+| **Errors** | Bentuk konsisten `{code, message, details}`; jangan bocor stack trace/SQL |
+| **Long-running** | 202 Accepted + status URL |
+| **Gateway** | Auth, rate limiting, routing di satu tempat |
+| **BFF** | Satu API nipis untuk satu client — frontend buat 1 panggilan, bukan 5 |
