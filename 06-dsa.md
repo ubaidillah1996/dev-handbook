@@ -983,3 +983,239 @@ Backtracking sesuai bila:
 7. **Backtracking = DFS + undo** — fikir sebagai **pokok pilihan**. Setiap node = satu state. Setiap edge = satu pilihan.
 
 8. **Konsep "state"** — `path` adalah state semasa. `start` adalah constraint. `result` adalah output. Fahami peranan setiap satu.
+
+# DSA: Topological Sort dan Union-Find — Penjelasan Penuh
+
+## 📖 Topological Sort — Apa Itu?
+
+**Topological sort** menyusun **node-node** dalam **directed graph** supaya **setiap edge** pergi dari **node lebih awal** ke **node lebih lewat**.
+
+**Syarat:** Ia **hanya wujud** kalau **tiada cycle**. Kalau ada cycle (contoh: A → B → C → A), **tiada** susunan sah — sebab A kena datang sebelum B, B sebelum C, C sebelum A — **mustahil**.
+
+**Contoh real-world:** **Alembic migrations** awak adalah topological sort:
+- Setiap revision **point** ke `down_revision` dia
+- Ini bentuk **chain** (rantai)
+- Kalau ada **dua "heads"** — bermakna ada **branch** yang **kena merge**
+
+**Analogi lain:** Susun **course** untuk **semester** — prerequisite mesti **sebelum** course yang perlukan dia.
+
+---
+
+## 🧩 Kahn's Algorithm (BFS Style)
+
+**Cara Kahn berfungsi:** Guna **BFS** — mula dari node yang **tiada incoming edge** (indegree 0), kemudian **remove** satu per satu.
+
+### Langkah
+
+1. **Kira indegree** setiap node — berapa banyak **incoming edge**
+2. **Masukkan semua node dengan indegree 0** ke dalam **queue**
+3. **Remove satu** dari queue, **tambah ke order**, dan **kurangkan indegree** semua **neighbors** dia. Yang **reach 0** — **join queue**
+4. **Kalau awak process fewer nodes than exist** — bermakna **ada cycle** (node dalam cycle **tak pernah** reach indegree 0)
+
+### Kod
+
+```javascript
+function canFinish(numCourses, prerequisites) {
+  const graph = Array.from({ length: numCourses }, () => []);
+  const indegree = Array(numCourses).fill(0);
+  for (const [course, pre] of prerequisites) {
+    graph[pre].push(course);   // pre must come before course
+    indegree[course]++;
+  }
+  const queue = [];
+  for (let i = 0; i < numCourses; i++) if (indegree[i] === 0) queue.push(i);
+
+  let head = 0, taken = 0;
+  while (head < queue.length) {
+    const x = queue[head++];
+    taken++;
+    for (const next of graph[x]) {
+      if (--indegree[next] === 0) queue.push(next);
+    }
+  }
+  return taken === numCourses;   // false means a cycle
+}
+```
+
+### Cara Kod Berfungsi
+
+**`graph[pre].push(course)`** — `pre` mesti **sebelum** `course`. Jadi edge `pre → course`. `indegree[course]++` — `course` ada **satu lagi** prerequisite.
+
+**Queue initialization:** Semua node dengan **indegree 0** — tiada prerequisite — boleh **mula dulu**.
+
+**Loop:**
+- **`head`** — pointer ke queue (elak `shift()` yang O(n))
+- **`taken`** — kira berapa node dah diproses
+- **`x = queue[head++]`** — ambil node seterusnya
+- **`taken++`** — kira dia dah diproses
+- **`for (const next of graph[x])`** — untuk setiap **neighbor** (course yang perlukan `x` sebagai prerequisite)
+- **`if (--indegree[next] === 0)`** — kurangkan indegree; kalau **reach 0** — semua prerequisite dah siap — **masukkan ke queue**
+
+**`return taken === numCourses`** — kalau **semua** node diproses → **tiada cycle** → boleh finish. Kalau **kurang** → **ada cycle** → tak boleh finish.
+
+### 🔍 Trace Contoh: `numCourses = 2, prerequisites = [[1,0],[0,1]]`
+
+**Graph:**
+- `[1, 0]`: `0` mesti sebelum `1` → edge `0 → 1`, `indegree[1] = 1`
+- `[0, 1]`: `1` mesti sebelum `0` → edge `1 → 0`, `indegree[0] = 1`
+
+**Queue initialization:**
+- `indegree[0] = 1` — bukan 0
+- `indegree[1] = 1` — bukan 0
+- **Queue kosong!**
+
+**Loop:** `queue.length = 0` — loop **tak jalan**. `taken = 0`.
+
+**Return:** `taken === numCourses` → `0 === 2` → **false** → **ada cycle** ✅
+
+**Kenapa cycle:** `0 → 1 → 0` — course 0 perlukan course 1, course 1 perlukan course 0 — **mustahil**. Queue **mula kosong** — tiada node boleh mula — **cycle**.
+
+### ⚡ Kompleksiti
+
+**`O(V + E)`** — V = bilangan node, E = bilangan edge.
+- Setiap node **diproses sekali**
+- Setiap edge **dilihat sekali** (bila source node diproses)
+
+---
+
+## 🔗 Union-Find (Disjoint Set) — Apa Itu?
+
+**Union-Find** (atau **Disjoint Set Union, DSU**) **track** item mana yang **berada dalam group sama**, dan **merge** group **cepat**.
+
+**Kegunaan:** Bila soalan adalah *"adakah ini connected?"* atau *"berapa banyak group?"* — dan **edges datang satu per satu**.
+
+**Contoh:** **Network connectivity** — adakah komputer A dan B dalam **network sama**? **Kruskal's algorithm** — untuk **minimum spanning tree**.
+
+### Dua Operasi Asas
+
+**`find(x)`** — pulangkan **representative** (ketua) group `x` berada.
+
+**`union(a, b)`** — **merge** dua group (group `a` dan group `b`).
+
+### Dua Optimizations — Nearly Constant Time
+
+**1. Union by size** — bila merge dua group, **group kecil** masuk ke **group besar**. Ini **elak tree jadi tinggi** (chain panjang).
+
+**2. Path compression** — bila `find(x)` jalan, ia **compress** path — semua node **terus point** ke **root**. Ini **elak** traversal panjang **berulang**.
+
+**Hasil:** **Nearly constant time per operation** — `O(α(n))` — **alpha function** — **amost O(1)** untuk semua practical purposes.
+
+### Kod
+
+```javascript
+class DSU {
+  constructor(n) {
+    this.parent = Array.from({ length: n }, (_, i) => i);
+    this.size = Array(n).fill(1);
+  }
+  find(x) {
+    while (this.parent[x] !== x) {
+      this.parent[x] = this.parent[this.parent[x]];  // path halving
+      x = this.parent[x];
+    }
+    return x;
+  }
+  union(a, b) {
+    let ra = this.find(a), rb = this.find(b);
+    if (ra === rb) return false;                    // already connected
+    if (this.size[ra] < this.size[rb]) [ra, rb] = [rb, ra];
+    this.parent[rb] = ra;
+    this.size[ra] += this.size[rb];
+    return true;
+  }
+}
+```
+
+### Cara Kod Berfungsi
+
+**`constructor(n)`** — `parent[i] = i` (setiap node **root** sendiri mula-mula), `size[i] = 1` (saiz group **1**).
+
+**`find(x)`** — **path halving**:
+- **`while (this.parent[x] !== x)`** — selagi `x` bukan **root**
+- **`this.parent[x] = this.parent[this.parent[x]]`** — **lompat** dua level — `x` **point** ke **grandparent**
+- **`x = this.parent[x]`** — maju ke parent
+
+**Path halving** adalah **versi lebih simple** dari **full path compression** — **sama-sama** efficient, tapi **kurang recursion**.
+
+**`union(a, b)`**:
+- **`ra = find(a)`** — root group `a`
+- **`rb = find(b)`** — root group `b`
+- **`if (ra === rb) return false`** — **dah connected** — tiada merge perlu
+- **`if (this.size[ra] < this.size[rb]) [ra, rb] = [rb, ra]`** — **union by size** — `ra` jadi **group besar** (swap kalau perlu)
+- **`this.parent[rb] = ra`** — `rb` jadi **child** `ra` (merge)
+- **`this.size[ra] += this.size[rb]`** — update **saiz**
+- **`return true`** — **merge berjaya**
+
+### Bila Guna Union-Find?
+
+**Guna bila:**
+- Soalan *"adakah ini connected?"*
+- Soalan *"berapa banyak group/components?"*
+- **Edges datang satu per satu** (online)
+- **Undirected graph** — cycle detection
+
+### Cycle Detection dalam Undirected Graph
+
+**`union` yang return `false`** — bermakna **new edge closes a cycle**.
+
+**Kenapa:** Kalau `a` dan `b` **dah** dalam **group sama** — bermakna **dah ada path** antara diaorang. Tambah edge `a-b` baru → **cipta cycle** (path lama + edge baru = cycle).
+
+**Contoh:** Graph `0-1`, `1-2`, `2-0`:
+- `union(0, 1)` → `true` (0 dan 1 tak connected)
+- `union(1, 2)` → `true` (1 dan 2 tak connected)
+- `union(2, 0)` → `find(2)` = root, `find(0)` = root — **sama** → `false` → **cycle**!
+
+### ⚡ Kompleksiti
+
+**Dengan union by size + path compression:** **`O(α(n))`** per operation — **amost O(1)**.
+
+**Tanpa optimizations:** Boleh jadi **`O(n)`** per operation (worst case — chain panjang).
+
+**Ruang:** **`O(n)`** — untuk `parent` dan `size` array.
+
+---
+
+## 🔍 Perbandingan: Topological Sort vs Union-Find
+
+| Aspek | Topological Sort | Union-Find |
+|-------|-----------------|------------|
+| **Graph** | **Directed** | **Undirected** |
+| **Tujuan** | **Susunan** node (order) | **Connectivity** (group) |
+| **Cycle detection** | **Ya** — kalau tak semua node diproses | **Ya** — `union` return `false` |
+| **Algorithm** | **Kahn's** (BFS) atau **DFS** | **DSU** dengan path compression + union by size |
+| **Complexity** | `O(V + E)` | `O(α(n))` per op — amost `O(1)` |
+| **Bila guna** | Prerequisites, dependencies, migrations | Connectivity, components, MST (Kruskal) |
+
+---
+
+## 💡 Perkara Penting untuk Diingat
+
+**Topological Sort:**
+
+1. **Hanya wujud kalau tiada cycle** — directed graph.
+
+2. **Kahn's algorithm** — **indegree-based BFS**. Mula dari **indegree 0**.
+
+3. **Cycle detection** — kalau `taken < numNodes` → **ada cycle**.
+
+4. **Complexity `O(V + E)`** — setiap node dan edge **sekali**.
+
+5. **Alembic migrations** — **contoh real** topological sort. Dua **heads** = **branch** yang perlu **merge**.
+
+**Union-Find:**
+
+6. **Dua operasi:** `find` (cari root) dan `union` (merge group).
+
+7. **Dua optimizations:** **union by size** (elak tree tinggi) + **path compression** (elak traversal panjang).
+
+8. **`union` return `false`** = **cycle** dalam **undirected graph** (dah connected).
+
+9. **Guna bila:** *"connected?"*, *"berapa group?"*, edges **online**.
+
+10. **Complexity `O(α(n))`** — **amost constant** — **sangat laju**.
+
+**Amalan:**
+
+11. **Trace on paper** — macam speaker cakap: trace `[[1,0],[0,1]]` — queue **mula kosong** → **cycle**. Trace adalah **cara terbaik** faham.
+
+12. **`head` pointer** dalam queue — **elak `shift()`** yang `O(n)`. Guna `queue[head++]` — **O(1)**.

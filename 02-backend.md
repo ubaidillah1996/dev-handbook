@@ -1180,3 +1180,635 @@ Kalau async def tapi guna sync SQLAlchemy → blocking event loop — ini masala
 Kalau def → FastAPI handle dalam threadpool — okay untuk sync SQLAlchemy
 
 Nasihat: Fix declaration dulu sebelum optimize benda lain. Kalau endpoint async def tapi buat blocking calls, ia lebih lambat dari def endpoint biasa — dan semua optimization lain takkan nampak kesan sebab bottleneck utama adalah event loop yang blocked.
+
+Block 1: PostgreSQL Transactions, Locks, dan Connections
+1. MVCC — Cara Postgres Elak Kebanyakan Blocking
+MVCC = Multi-Version Concurrency Control.
+
+Prinsip utama:
+
+Readers tak block writers
+
+Writers tak block readers
+
+Cara ia berfungsi: Bila UPDATE dibuat, Postgres cipta versi baru baris tu — bukan ubah baris asal. Versi lama kekal sampai VACUUM buang dia.
+
+Kelebihan: Reader yang sedang baca versi lama tak perlu tunggu writer siap. Writer yang tengah update tak block reader. Kedua-dua boleh jalan serentak.
+
+Masalah: Long-Running Transaction → Table Bloat
+Transaksi yang kekal terbuka lama menghalang VACUUM dari buang versi lama. Sebabnya: VACUUM tak boleh buang versi lama kalau masih ada transaksi yang mungkin perlu baca versi tu (snapshot lama).
+
+Akibatnya: Versi lama menimbun → table bloat (jadual membesar tanpa perlu).
+
+Culprit klasik: Connection dalam state idle in transaction — maksudnya: transaction dah mula (BEGIN), tapi tak ada apa-apa happening — connection tu terbuka dan menahan cleanup.
+
+Bahaya tambahan: Connection idle in transaction juga boleh hold locks — sebab lock yang diambil dalam transaction tak release sampai transaction tamat.
+
+Settings Yang Lindungi Awak
+Tiga timeout yang penting:
+
+Setting	Fungsi
+statement_timeout	Had masa satu statement boleh jalan. Kalau lebih — statement abort. Elak query yang terlalu lama.
+lock_timeout	Had masa tunggu lock. Kalau lock tak dapat dalam masa tu — abort. Elak tunggu selamanya.
+idle_in_transaction_session_timeout	Had masa connection boleh idle dalam transaction. Kalau lebih — connection diputus. Ini penyelamat dari idle in transaction yang menyebabkan bloat.
+Nasihat: Set ketiga-tiga dalam production. Ia pertahanan berlapis terhadap masalah yang biasa berlaku.
+
+2. Isolation Levels
+Postgres default: READ COMMITTED.
+
+Jadual Isolation Levels
+Level	Apa awak nampak	Nota
+READ COMMITTED	Setiap statement nampak data yang committed sebelum statement tu mula	Default. Query sama dua kali dalam satu transaction boleh bagi hasil berbeza
+REPEATABLE READ	Satu snapshot untuk seluruh transaction	Dalam Postgres, ini juga cegah phantom reads. Awak mungkin dapat serialization failure (40001) dan kena retry
+SERIALIZABLE	Berkelakuan macam transaction jalan satu-satu	Juga raise 40001 bila conflict — jadi kod awak kena retry
+Nota penting: Postgres tak pernah benarkan dirty reads — jadi READ UNCOMMITTED berkelakuan sama macam READ COMMITTED.
+
+Maksud Setiap Level
+READ COMMITTED:
+
+Setiap statement dapat snapshot baru
+
+Query sama dua kali → boleh dapat hasil berbeza (kalau ada transaction lain commit antara dua query tu)
+
+Contoh: Query 1 nampak 5 rows. Transaction lain insert 1 row dan commit. Query 2 (dalam transaction sama) nampak 6 rows.
+
+Ini default — sesuai untuk kebanyakan aplikasi
+
+REPEATABLE READ:
+
+Satu snapshot untuk seluruh transaction
+
+Query sama dua kali → hasil sama (snapshot sama)
+
+Dalam Postgres, ini juga cegah phantom reads (baris baru yang muncul)
+
+Tapi: Boleh dapat serialization failure (40001) — kalau Postgres detect conflict, ia abort satu transaction. Kod awak kena retry.
+
+Error code 40001 = serialization_failure
+
+SERIALIZABLE:
+
+Berkelakuan macam transaction jalan satu-satu (walaupun sebenarnya concurrent)
+
+Paling ketat — cegah semua anomaly
+
+Juga raise 40001 bila conflict — kena retry
+
+Kos: Lebih banyak retry, lebih banyak abort
+
+Kesimpulan: Kalau awak guna REPEATABLE READ atau SERIALIZABLE, kod awak mesti handle 40001 — retry transaction. Tanpa retry, aplikasi akan fail bila conflict berlaku.
+
+3. Anomalies — Yang Perlu Awak Namakan Dalam Interview
+Lost Update
+Senario:
+
+Request A baca nilai value = 5
+
+Request B baca nilai value = 5
+
+Request A tambah 1 → tulis value = 6
+
+Request B tambah 1 → tulis value = 6 (overwrite A punya!)
+
+Hasil: Dua increment, tapi nilai akhir 6 (sepatutnya 7). Satu increment hilang — sebab kedua-dua baca nilai lama yang sama.
+
+Kenapa berlaku: Kedua-dua transaction baca dulu, kemudian tulis — dan tiada lock antara baca dan tulis. Transaction B tak nampak yang A dah ubah nilai tu.
+
+Write Skew
+Senario:
+
+Transaction A baca data (contoh: doktor A on-call, doktor B on-call)
+
+Transaction B baca data yang sama (doktor A on-call, doktor B on-call)
+
+Transaction A tulis — doktor A off call (sebab dia nampak doktor B masih on-call)
+
+Transaction B tulis — doktor B off call (sebab dia nampak doktor A masih on-call)
+
+Hasil: Kedua-dua doktor off call — peraturan dilanggar (perlu sekurang-kurangnya satu on-call).
+
+Kenapa unik: Setiap transaction secara individu tak langgar peraturan — masing-masing nampak yang lain masih on-call. Tapi bersama-sama, diaorang langgar peraturan.
+
+Perbezaan dengan lost update: Lost update = data hilang (satu tulisan overwrite yang lain). Write skew = peraturan dilanggar (kedua-dua tulisan berjaya, tapi hasilnya melanggar invariant).
+
+Cara fix: Guna SERIALIZABLE isolation, atau materialize conflict (contoh: lock baris yang sama, atau guna constraint).
+
+4. Fixing Lost Update — Tiga Cara
+Cara 1: Atomic Update
+sql
+UPDATE counters SET value = value + 1 WHERE id = 1;
+Cara ia berfungsi: Database buat baca dan tulis dalam satu langkah — atomik. Tiada gap antara baca dan tulis. Jadi dua request serentak tak boleh baca nilai lama yang sama.
+
+Kelebihan: Simple, paling laju, tiada retry perlu.
+
+Bila guna: Bila operasi boleh dinyatakan sebagai satu SQL statement (contoh: increment, decrement, set ke nilai baru berdasarkan nilai lama).
+
+Cara 2: Pessimistic Lock
+sql
+SELECT value FROM counters WHERE id = 1 FOR UPDATE;
+Cara ia berfungsi: FOR UPDATE lock baris tu. Writer lain kena tunggu sampai transaction awak tamat (commit/rollback). Jadi tiada dua transaction boleh baca nilai sama serentak.
+
+Kelebihan: Simple untuk faham, cegah conflict sepenuhnya.
+
+Kekurangan: Blocking — writer lain tunggu. Kalau transaction lama, orang lain tersekat. Deadlock possible kalau lock order tak konsisten.
+
+Bila guna: Bila conflict kerap dan blocking acceptable (contoh: sistem tempahan tiket).
+
+Cara 3: Optimistic (Version Column)
+sql
+UPDATE profiles SET data = :data, version = version + 1
+WHERE id = :id AND version = :expected_version;
+Cara ia berfungsi:
+
+Baca baris bersama version (contoh: version = 5)
+
+Update dengan syarat version = 5
+
+Kalau 0 rows updated → bermakna orang lain dah ubah (version dah jadi 6) → retry (baca semula, cuba lagi)
+
+Kelebihan: Tiada blocking — writer lain tak tunggu. Bagus bila conflict jarang.
+
+Kekurangan: Kena retry bila conflict. Kalau conflict kerap, banyak retry = membazir.
+
+Bila guna: Bila conflict jarang (kebanyakan aplikasi web).
+
+Capstone awak: Profile update dah guna option 3 melalui If-Match header. Ini pattern optimistic concurrency — client hantar version yang dia nampak, server check sama ada version masih sama. Kalau tak — 412 Precondition Failed atau 409 Conflict.
+
+5. Check-Then-Insert — Race Condition
+Kod Yang Racy
+python
+# racy: two concurrent requests can both pass the check
+if not session.scalar(select(Account).where(Account.email == email)):
+    session.add(Account(email=email, ...))
+    session.commit()
+Kenapa racy:
+
+Request A check — email belum wujud → lulus
+
+Request B check — email belum wujud → lulus (sebab A belum commit)
+
+Request A insert — berjaya
+
+Request B insert — juga berjaya (kalau tiada constraint)
+
+Hasil: Dua account dengan email sama — data corrupt.
+
+Masalah: Check dan insert adalah dua operasi berasingan — ada gap antara diaorang. Dua request boleh dua-dua lulus check sebelum mana-mana commit.
+
+Fix: Biar Database Enforce
+Pilihan 1: UNIQUE constraint + catch IntegrityError
+
+python
+try:
+    session.add(Account(email=email, ...))
+    session.commit()
+except IntegrityError:
+    session.rollback()
+    # handle duplicate — email dah wujud
+Cara ia berfungsi: Database enforce uniqueness secara atomik. Kalau dua request cuba insert email sama serentak — satu berjaya, satu dapat IntegrityError. Tiada race.
+
+Kelebihan: Database yang jaga — tak boleh race. Paling reliable.
+
+Pilihan 2: Upsert
+
+sql
+INSERT INTO link_reports (...) VALUES (...)
+ON CONFLICT (scholarship_id, reporter) DO UPDATE SET note = EXCLUDED.note;
+Cara ia berfungsi: INSERT ... ON CONFLICT — kalau conflict dengan unique constraint, update instead of fail. Atomik — tiada gap.
+
+Kelebihan: Satu statement — handle insert dan update sekali gus. Tiada race.
+
+Audit Awak: Link Reports "Deduped by Reporter"
+Audit kata: Link reports "deduped by reporter".
+
+Soalan: Dedupe tu dibuat dengan unique constraint atau dengan read first?
+
+Unique constraint → selamat (database enforce)
+
+Read first (check dulu, kemudian insert) → ada race (macam contoh di atas)
+
+Nasihat: Check kod awak. Kalau dedupe dibuat dengan read first — tukar ke unique constraint. Ini bug yang boleh cause duplicate data dalam production.
+
+6. Deadlocks
+Apa Itu Deadlock
+Senario:
+
+Transaction A lock row 1, kemudian nak lock row 2
+
+Transaction B lock row 2, kemudian nak lock row 1
+
+Hasil: A tunggu B release row 2. B tunggu A release row 1. Kedua-dua tunggu selamanya — deadlock.
+
+Cara Postgres Handle
+Postgres detect deadlock selepas deadlock_timeout (default 1 saat). Ia abort satu transaction (biasanya yang muda) — bagi yang lain teruskan.
+
+Error code: 40P01 (deadlock_detected).
+
+Kod awak kena retry — sebab transaction yang abort tu boleh berjaya kalau cuba lagi.
+
+Prevention
+1. Lock dalam urutan konsisten
+
+Selalu lock dalam urutan sama — contoh: sorted by id.
+
+python
+# Betul — lock dalam urutan id
+rows = session.scalars(
+    select(Row).where(Row.id.in_([1, 2])).order_by(Row.id).with_for_update()
+).all()
+
+# Salah — lock dalam urutan berbeza antara transaction
+# Transaction A: lock row 1, kemudian row 2
+# Transaction B: lock row 2, kemudian row 1
+# → deadlock!
+2. Keep transactions short
+
+Transaction pendek = kurang masa untuk lock dipegang = kurang peluang untuk deadlock.
+
+3. Retry on abort
+
+Bila dapat deadlock error (40P01) — retry transaction. Postgres dah abort satu, jadi retry biasanya berjaya.
+
+7. Job Queue Claim — FOR UPDATE SKIP LOCKED
+Cara Ia Berfungsi
+FOR UPDATE SKIP LOCKED — lock baris, tapi skip baris yang dah dilock oleh transaction lain.
+
+sql
+SELECT * FROM jobs
+WHERE status = 'pending'
+ORDER BY created_at
+LIMIT 1
+FOR UPDATE SKIP LOCKED;
+Cara ia berfungsi:
+
+Worker A lock job 1 (dengan FOR UPDATE)
+
+Worker B cuba lock job 1 → dah dilock → skip → lock job 2
+
+Worker C cuba lock job 1 → skip → job 2 → skip → lock job 3
+
+Hasil: Beberapa worker boleh ambil job berbeza serentak — tiada blocking, tiada duplicate claim.
+
+Kelebihan: Efficient — worker tak tunggu. Scalable — tambah worker = tambah throughput.
+
+Lease Column — Alternatif
+Verification worker awak guna lease column (claimed_at) instead of FOR UPDATE SKIP LOCKED.
+
+Cara lease berfungsi:
+
+Worker claim job — set claimed_at = NOW()
+
+Worker proses job
+
+Kalau worker crash — claimed_at expired (contoh: selepas 5 minit)
+
+Worker lain boleh claim job tu (sebab lease dah expired)
+
+Perbandingan: Lease vs Lock
+Aspek	FOR UPDATE SKIP LOCKED	Lease (claimed_at)
+Bila release	Bila connection mati (transaction tamat)	Bila lease expired (masa tamat)
+Worker crash	Lock release — job boleh diambil worker lain segera	Lease expired — job boleh diambil selepas masa
+Long-running job	Lock dipegang sepanjang job — worker lain tak boleh ambil	Lease perlu renew — kalau tak, worker lain boleh ambil (duplicate!)
+Complexity	Simple — database handle	Perlu renew lease untuk job panjang
+Use case	Job pendek (cepat siap)	Job panjang (perlu masa)
+Kesimpulan:
+
+Lease survive worker crash — sebab ia expired (masa tamat), bukan bergantung pada connection.
+
+Lock release bila connection mati — segera, tapi kalau worker hang (bukan crash), lock kekal sampai connection timeout.
+
+Nasihat: Untuk job pendek — FOR UPDATE SKIP LOCKED lebih simple. Untuk job panjang — lease lebih sesuai (tapi kena renew).
+
+8. Connections
+Postgres: Satu Process Per Connection
+Postgres runs one process per connection. Ini mahal — setiap connection = satu process OS = memory + CPU overhead.
+
+max_connections adalah hard ceiling — had maksimum connection. Default biasanya 100.
+
+Masalah: Kalau awak ada banyak workers dan setiap worker ada connection pool — awak boleh habiskan max_connections cepat.
+
+Budget Math
+Formula:
+
+text
+workers × (pool_size + max_overflow) < max_connections - reserve
+Contoh dengan SQLAlchemy defaults:
+
+4 workers
+
+pool_size = 5 (default)
+
+max_overflow = 10 (default)
+
+Total: 4 × (5 + 10) = 60 connections
+
+Dengan max_connections = 100:
+
+60 connections untuk workers
+
+40 untuk admin tools, migrations, monitoring, dll.
+
+Tapi: Kalau awak tambah 2 workers lagi → 6 × 15 = 90 — dekat sangat dengan had. Risiko habiskan connection.
+
+Nasihat: Kira budget sebelum tambah workers. Reserve connection untuk admin tools (contoh: 10–20 connections).
+
+PgBouncer — Connection Pooler
+Masalah: Postgres mahal untuk connections. Kalau awak ada banyak app instances (contoh: 10 workers), setiap satu perlu connection — cepat habis max_connections.
+
+Penyelesaian: PgBouncer — connection pooler yang duduk di depan Postgres.
+
+Cara ia berfungsi:
+
+Banyak app connections (contoh: 100) → PgBouncer → few database connections (contoh: 20)
+
+App connect ke PgBouncer (bukan terus ke Postgres)
+
+PgBouncer share few database connections antara many app connections
+
+Kelebihan: Banyak app connections boleh share few database connections — jimat process Postgres.
+
+Transaction Pooling Mode — Trade-off
+PgBouncer ada beberapa mode. Transaction pooling adalah paling efficient — tapi ada trade-off:
+
+Dalam transaction pooling mode:
+
+Connection dikongsi antara transactions — bukan antara sessions
+
+Session state tak berfungsi dengan reliable:
+
+SET (session variables) — hilang antara transactions
+
+Advisory locks yang dipegang across transactions — tak reliable
+
+Some prepared statements — tak reliable
+
+Kenapa: Sebab transaction seterusnya mungkin guna connection berbeza — session state dari transaction sebelumnya hilang.
+
+Nasihat: Know the trade-off — tapi awak tak perlu install PgBouncer untuk capstone. Untuk skala kecil, connection pool biasa cukup.
+
+2. Mapping ke Capstone Awak
+Nota: Ini soalan untuk verify — bukan verdict (keputusan). Awak kena check kod sendiri.
+
+API5 dan API8: Admin Registration
+Penemuan: .env.example mengandungi ADMIN_REGISTRATION_CODE=admin123, dan /auth/admin/register adalah public (terbuka).
+
+Masalah: Sesiapa yang teka atau baca default tu — jadi admin. admin123 adalah weak default yang senang diteka.
+
+Fix: Deployment sebenar mesti reject nilai weak atau example semasa startup. Contoh:
+
+python
+if ADMIN_REGISTRATION_CODE in ("admin123", "changeme", "password"):
+    raise RuntimeError("Weak admin code — set a real one in production")
+Kenapa penting: .env.example selalunya committed ke git — sesiapa boleh baca. Kalau production guna nilai sama — admin terbuka kepada dunia.
+
+API4: Rate Limiter dan Unbounded Endpoints
+Penemuan:
+
+Rate limiter cover: login, register, upload, chat, link reports ✅
+
+/matching dan /scholarships — public dan unbounded ❌ (tiada rate limit)
+
+Setiap /chat dan /extract_subject kos duit (Gemini) — flood jadi "denial of wallet"
+
+Masalah "denial of wallet": Bukan server down — tapi dompet awak kering. Penyerang flood endpoint yang panggil API berbayar → awak bayar ribuan ringgit untuk request penyerang.
+
+Fix:
+
+Per-user dan per-IP budgets — hadkan berapa banyak request setiap user/IP boleh buat
+
+Size limits — hadkan saiz payload
+
+Rate limit untuk /matching dan /scholarships juga (walaupun public)
+
+API2: Password Hashing
+Penemuan: scrypt awak guna n=16384 (2^14).
+
+Nota: OWASP's password storage cheat sheet recommend higher cost settings, atau Argon2id. Speaker dari ingatan — check current cheat sheet sebelum ubah apa-apa.
+
+Yang betul: Guna compare_digest — ini constant-time comparison — elak timing attack (penyerang boleh teka password berdasarkan berapa lama comparison ambil).
+
+Kenapa timing attack penting: Kalau comparison berhenti awal bila jumpa byte berbeza — penyerang boleh ukur masa untuk teka password byte demi byte. compare_digest sentiasa banding semua byte — masa sama, tak kira betul atau salah.
+
+API3: Response Models
+Soalan untuk verify: Confirm yang response dibina dari explicit response models — bukan dari raw database rows.
+
+Kenapa: Kalau awak return raw database row — field macam password_hash, internal_notes, admin_flags boleh leak ke client. Response model filter — hanya field yang awak explicitly include yang dihantar.
+
+python
+# SALAH — raw row, semua field leak
+return session.scalar(select(User).where(User.id == user_id))
+
+# BETUL — response model filter
+class UserResponse(BaseModel):
+    id: int
+    name: str
+    email: str
+    # password_hash TIDAK ada — tak akan leak
+API1: Object Level Authorization
+Penemuan:
+
+Profiles — check ownership ✅ (user hanya boleh akses profile sendiri)
+
+Scholarships — public by design ✅ (memang untuk semua orang)
+
+Ini fine — sebab scholarships memang public data. Tapi pastikan profile endpoints betul-betul check ownership — contoh: /profiles/{id} mesti verify yang id tu milik user yang login.
+
+3. SSRF In Depth — Verification Service Awak Ada Defense
+SSRF = Server-Side Request Forgery — penyerang paksa server awak fetch URL yang dia pilih. Contoh: server awak fetch http://169.254.169.254/ (cloud metadata) → penyerang dapat credentials cloud.
+
+Defense awak: Kod awak reject private, loopback, dan reserved addresses ✅ — bagus!
+
+Tapi — penyerang akan test empat benda ni:
+
+1. DNS Rebinding
+Cara ia berfungsi:
+
+Masa validate: hostname resolve ke public IP (contoh: 1.2.3.4) → lulus check ✅
+
+Masa fetch: hostname resolve ke internal IP (contoh: 127.0.0.1) → server fetch internal ❌
+
+Kenapa boleh: DNS boleh berubah antara dua resolve. Penyerang control DNS — dia set TTL rendah, tukar IP antara validate dan fetch.
+
+Fix:
+
+Resolve sekali, connect ke IP yang dah check — jangan resolve dua kali
+
+Atau re-check at connection time — validate IP semasa connect, bukan sebelum
+
+python
+# SALAH — resolve dua kali, boleh berubah
+ip = resolve(hostname)
+if is_public(ip):
+    response = requests.get(url)  # resolve lagi — boleh jadi internal!
+
+# BETUL — resolve sekali, connect ke IP yang sama
+ip = resolve(hostname)
+if is_public(ip):
+    response = requests.get(f"http://{ip}/", headers={"Host": hostname})
+2. Redirects
+Cara ia berfungsi:
+
+Penyerang bagi public URL (contoh: https://evil.com/redirect)
+
+URL tu answer 302 ke http://169.254.169.254/ (cloud metadata)
+
+Server awak follow redirect → fetch internal URL ❌
+
+Fix:
+
+Validate setiap hop — check URL selepas setiap redirect
+
+Atau disable redirects — allow_redirects=False
+
+3. Other Address Forms
+Penyerang boleh bypass check IP dengan format berbeza:
+
+IPv6 — ::1 (loopback), fe80::1 (link-local)
+
+IPv4-mapped IPv6 — ::ffff:127.0.0.1 (IPv4 dalam IPv6 format)
+
+Decimal IP — 2130706433 = 127.0.0.1
+
+Octal IP — 0177.0.0.1 = 127.0.0.1
+
+Fix: Normalize IP dulu — tukar ke standard form — baru check. Guna library yang handle semua format (contoh: ipaddress dalam Python).
+
+4. Response Limits
+Penemuan: Awak ada VERIFICATION_MAX_BYTES dan timeouts ✅
+
+Kenapa penting: Penyerang boleh bagi URL yang pulangkan 10GB — server awak cuba baca semua → memory habis (DoS). Atau URL yang tak respond — server awak tunggu selamanya → thread pool habis.
+
+Fix: Cap size (contoh: 1MB) dan time (contoh: 5 saat).
+
+Test File Awak
+Penemuan: Awak ada test file untuk SSRF.
+
+Nasihat: Buka test file tu dan lihat yang mana empat ni ia cover:
+
+DNS rebinding
+
+Redirects
+
+Other address forms (IPv6, decimal, octal)
+
+Response limits
+
+Kalau tak cover — tambah test untuk yang missing. Test yang tak cover kes ni = false sense of security.
+
+4. Authentication Details
+Store Only a Hash of the Session Token
+Penemuan: Awak buat ni dengan SHA-256 ✅
+
+Kenapa hash acceptable (walaupun SHA-256 adalah fast hash): Token adalah panjang dan random — bukan password yang boleh diteka. Fast hash cukup untuk token random — sebab brute force tak practical (token ada banyak entropy).
+
+Kenapa perlu hash: Kalau database bocor — penyerang dapat hash, bukan token asal. Hash tak boleh digunakan untuk authenticate (sebab token asal yang diperlukan).
+
+Banding dengan password: Password perlu slow hash (bcrypt, scrypt, Argon2) — sebab password boleh diteka (dictionary attack). Token random tak boleh diteka — jadi fast hash okay.
+
+Bearer Tokens dalam Browser
+Trade-off:
+
+localStorage:
+
+✅ Simple — JavaScript boleh access
+
+❌ XSS bug boleh steal token — localStorage.getItem('token') → penyerang dapat token → impersonate user
+
+HttpOnly cookies:
+
+✅ XSS tak boleh steal — JavaScript tak boleh baca HttpOnly cookie
+
+❌ Perlu CSRF protection — sebab browser automatik hantar cookie dengan setiap request → penyerang boleh paksa browser hantar request (CSRF)
+
+Kesimpulan: Know both sides — tiada perfect solution. Pilih berdasarkan threat model awak:
+
+Kalau XSS adalah risiko utama → HttpOnly cookie + CSRF protection
+
+Kalau CSRF adalah risiko utama → localStorage + XSS prevention
+
+Enumeration — Login dan Register
+Prinsip: Login dan register tak boleh reveal sama ada email wujud — dalam message atau timing.
+
+Kenapa:
+
+Message: "Email not found" vs "Wrong password" — penyerang tahu email mana yang registered → target untuk brute force
+
+Timing: Kalau email tak wujud → server cepat (tak hash password). Kalau email wujud → server lambat (hash password). Penyerang ukur masa → tahu email wujud
+
+Fix:
+
+Message sama: "Invalid credentials" untuk kedua-dua kes
+
+Timing sama: Dummy hash — kalau email tak wujud, tetap hash password (dengan dummy hash) → masa sama
+
+Penemuan: Vault awak guna dummy hash untuk equalize timing ✅ — bagus!
+
+Compare Secrets dengan Constant-Time Function
+Guna compare_digest (Python) atau hmac.compare_digest — constant-time comparison.
+
+Kenapa: Comparison biasa (==) berhenti awal bila jumpa byte berbeza. Penyerang boleh ukur masa untuk teka secret byte demi byte. compare_digest sentiasa banding semua byte — masa sama, tak kira betul atau salah.
+
+5. Operational Habits
+Never Log Tokens, Passwords, atau Full Request Bodies
+Untuk auth routes — jangan log:
+
+Tokens — kalau log bocor, penyerang dapat token
+
+Passwords — obvious
+
+Full request bodies — mungkin mengandungi password, token, data sensitif
+
+Mask personal data — contoh: log user_id tapi bukan email penuh. Atau log email: a***@example.com.
+
+Kenapa: Log sering dihantar ke third-party (Datadog, Splunk, dll.) — banyak orang boleh access. Log bocor = credentials bocor.
+
+Scan Dependencies dan Secrets
+Dua tool:
+
+1. pip-audit (Python) — scan dependencies untuk known vulnerabilities:
+
+bash
+pip-audit
+Kenapa: Library yang awak guna mungkin ada CVE (Common Vulnerabilities and Exposures) — penyerang boleh exploit. pip-audit check dan bagitahu yang perlu update.
+
+2. gitleaks — scan repo history untuk leaked secrets:
+
+bash
+gitleaks detect --source .
+Kenapa: Secrets (API keys, passwords) mungkin pernah committed ke git — walaupun awak dah padam dalam commit baru, ia masih ada dalam history. gitleaks scan semua history — cari pattern macam sk-..., password=..., dll.
+
+Return Errors Yang Tak Leak Stack Traces, SQL, atau File Paths
+Jangan return ke client:
+
+Stack traces — dedahkan struktur kod, fail, baris
+
+SQL text — dedahkan schema database, table names, column names — boleh bantu penyerang craft injection
+
+File paths — dedahkan struktur server — boleh bantu penyerang cari file sensitif
+
+Return: Generic error — "Internal server error" — dengan request ID untuk log lookup. Detail penuh dalam log dalaman sahaja.
+
+CORS — Short Allowlist
+CORS = Cross-Origin Resource Sharing — kawal origin mana boleh access API awak.
+
+Peraturan:
+
+Short allowlist — hanya origin yang awak kenal (contoh: https://app.example.com)
+
+Jangan guna * (wildcard) — terlalu terbuka
+
+Jangan guna * bersama credentials — browser akan reject configuration ni (spec CORS), tapi sesetengah server allow → bahaya — mana-mana website boleh buat authenticated request ke API awak
+
+Contoh:
+
+python
+from fastapi.middleware.cors import CORSMiddleware
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["https://app.example.com", "https://admin.example.com"],  # short allowlist
+    allow_credentials=True,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+Kenapa * + credentials bahaya: Kalau allow_origins=["*"] dan allow_credentials=True — mana-mana website boleh buat request dengan cookies user → CSRF dari mana-mana origin. Spec CORS tak benarkan ni dalam browser, tapi server boleh configure salah → bug.
