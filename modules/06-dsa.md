@@ -1219,3 +1219,296 @@ class DSU {
 11. **Trace on paper** — macam speaker cakap: trace `[[1,0],[0,1]]` — queue **mula kosong** → **cycle**. Trace adalah **cara terbaik** faham.
 
 12. **`head` pointer** dalam queue — **elak `shift()`** yang `O(n)`. Guna `queue[head++]` — **O(1)**.
+
+# Median of Two Sorted Arrays — Penjelasan Penuh
+
+File tu bagi **dua versi jawapan**: satu versi mudah faham (Answer A), satu versi formal untuk submission (Answer B). Aku gabungkan dan explain balik dengan bahasa manusia.
+
+---
+
+# 🟢 Bahagian 1: Idea Mudah Faham
+
+## Apa Itu Median?
+
+Median = **nilai tengah** bila semua nombor disusun.
+
+- **Bilangan ganjil** → nilai tengah tepat. Contoh: `[1,2,3]` → `2`
+- **Bilangan genap** → purata dua nilai tengah. Contoh: `[1,2,3,4]` → `(2+3)/2 = 2.5`
+
+## Kenapa Tak Merge Terus?
+
+Cara paling mudah: **gabung** dua array, susun, ambil tengah. Kos **O(m+n)** — tapi soalan minta **O(log(m+n))**.
+
+**Analogi file tu:** Bayangkan **dua barisan orang** (satu barisan per array), masing-masing dah tersusun ikut tinggi. Cara lambat = gabung dua barisan jadi satu, kemudian cari orang tengah. Cara laju = **jangan gabung** — cari **satu potongan (cut)** melalui setiap barisan.
+
+## Idea Utama: Cari Potongan (Cut)
+
+Cari satu potongan melalui setiap barisan supaya:
+
+1. **Bahagian kiri** (kedua-dua potongan digabung) mengandungi **tepat separuh** semua orang.
+2. **Semua orang di kiri ≤ semua orang di kanan.**
+
+Bila potongan betul — **median datang dari orang yang berdiri betul-betul di sebelah potongan**.
+
+## Contoh Mudah: `A = [1,3,5]`, `B = [2,4,6]`
+
+Kalau digabung: `[1,2,3,4,5,6]` → median = `(3+4)/2 = 3.5`.
+
+**Enam orang → bahagian kiri mesti ada tiga orang.**
+
+Cuba potongan ini:
+
+```
+A: 1 3 | 5      (ambil 2 dari A)
+B: 2   | 4 6    (ambil 1 dari B)
+```
+
+- **Kiri:** `{1, 3, 2}` → max = **3**
+- **Kanan:** `{5, 4, 6}` → min = **4**
+
+**Semak potongan:** Hanya perlu check **dua pasangan silang** (crossing pairs):
+
+- `A's last left` vs `B's first right` → `3 ≤ 4` ✅
+- `B's last left` vs `A's first right` → `2 ≤ 5` ✅
+
+Kedua-dua benar → **potongan sah**. Median = `(max kiri + min kanan) / 2 = (3+4)/2 = 3.5` ✅
+
+## Macam Mana Cari Potongan Tanpa Cuba Semua?
+
+**Binary search pada bilangan orang yang diambil dari array yang lebih pendek.**
+
+Katakan awak ambil `i` orang dari A. Maka awak **mesti** ambil `half - i` orang dari B — sebab bahagian kiri perlu **separuh** jumlah orang.
+
+Selepas pilih `i`, check dua pasangan silang:
+
+- **`A's last left > B's first right`** → awak ambil **terlalu banyak** dari A → gerak **kiri** (ambil kurang)
+- **`B's last left > A's first right`** → awak ambil **terlalu sedikit** dari A → gerak **kanan** (ambil lebih)
+- **Kedua-dua okay** → jumpa potongan ✅
+
+## Edge Case: Potongan Ambil Kosong atau Semua
+
+Kalau potongan **ambil nobody** dari satu array (atau **semua**), tiada neighbor di satu side.
+
+**Penyelesaian:** Anggap ada orang dengan tinggi **minus infinity** di far left, dan **plus infinity** di far right. Jadi perbandingan masih works.
+
+- `i = 0` → `aLeft = -∞` (tiada elemen kiri dari A)
+- `i = m` → `aRight = +∞` (tiada elemen kanan dari A)
+
+## Kenapa Laju?
+
+Setiap langkah **buang separuh** kemungkinan potongan → ambil masa **~log(saiz array lebih pendek)** langkah.
+
+---
+
+# 🔵 Bahagian 2: Jawapan Formal
+
+## Pendekatan
+
+**Binary search pada partition array yang lebih pendek.**
+
+## Definisi
+
+- `nums1` = array **lebih pendek** (swap kalau perlu)
+- `m = |nums1|`, `n = |nums2|`, dengan **`m ≤ n`**
+- `half = ⌊(m + n + 1) / 2⌋` — saiz bahagian kiri
+- Partition: `i ∈ [0, m]` (elemen dari nums1), `j = half - i` (elemen dari nums2)
+
+## Empat Nilai Sempadan
+
+| Nilai | Maksud | Kalau sempadan |
+|-------|--------|----------------|
+| **`aLeft`** | `nums1[i-1]` | `i = 0` → `-∞` |
+| **`aRight`** | `nums1[i]` | `i = m` → `+∞` |
+| **`bLeft`** | `nums2[j-1]` | `j = 0` → `-∞` |
+| **`bRight`** | `nums2[j]` | `j = n` → `+∞` |
+
+## Syarat Potongan Sah
+
+**`aLeft ≤ bRight` DAN `bLeft ≤ aRight`**
+
+Sebab setiap array dah tersusun, **dua check ni sahaja cukup** untuk guarantee semua elemen kiri ≤ semua elemen kanan.
+
+## Hasil
+
+- **`m + n` ganjil** → median = `max(aLeft, bLeft)`
+- **`m + n` genap** → median = `(max(aLeft, bLeft) + min(aRight, bRight)) / 2`
+
+## Peraturan Search
+
+- **`aLeft > bRight`** → `hi = i - 1` (ambil kurang dari nums1)
+- **`bLeft > aRight`** → `lo = i + 1` (ambil lebih dari nums1)
+
+## Kenapa `j` Sentiasa Dalam Range?
+
+Sebab **`m ≤ n`**:
+- `half - m ≥ 0` → `j ≥ 0`
+- `half ≤ n` → `j ≤ n`
+
+Jadi `j ∈ [0, n]` untuk **setiap** `i ∈ [0, m]`. **Inilah sebabnya kita search array lebih pendek** — kalau search array panjang, `j` boleh jadi negatif atau melebihi `n`.
+
+---
+
+# 💻 Kod
+
+```javascript
+function findMedianSortedArrays(nums1, nums2) {
+  if (nums1.length > nums2.length) return findMedianSortedArrays(nums2, nums1);
+
+  const m = nums1.length;
+  const n = nums2.length;
+  const half = Math.floor((m + n + 1) / 2);
+  let lo = 0;
+  let hi = m;
+
+  while (lo <= hi) {
+    const i = Math.floor((lo + hi) / 2);
+    const j = half - i;
+
+    const aLeft  = i === 0 ? -Infinity : nums1[i - 1];
+    const aRight = i === m ? Infinity  : nums1[i];
+    const bLeft  = j === 0 ? -Infinity : nums2[j - 1];
+    const bRight = j === n ? Infinity  : nums2[j];
+
+    if (aLeft <= bRight && bLeft <= aRight) {
+      if ((m + n) % 2 === 1) return Math.max(aLeft, bLeft);
+      return (Math.max(aLeft, bLeft) + Math.min(aRight, bRight)) / 2;
+    }
+    if (aLeft > bRight) hi = i - 1;
+    else lo = i + 1;
+  }
+  throw new Error("Input arrays must be sorted");
+}
+```
+
+---
+
+# 🔍 Trace Contoh 1: `[1,3]` dan `[2]`
+
+**Swap** supaya nums1 lebih pendek: `nums1 = [2]`, `nums2 = [1,3]`. `m = 1`, `n = 2`.
+
+`half = ⌊(1+2+1)/2⌋ = ⌊4/2⌋ = 2`. `lo = 0`, `hi = 1`.
+
+**Iterasi 1:** `i = ⌊(0+1)/2⌋ = 0`, `j = 2 - 0 = 2`.
+
+- `aLeft = -∞` (i=0)
+- `aRight = nums1[0] = 2`
+- `bLeft = nums2[1] = 3`
+- `bRight = +∞` (j=n=2)
+
+Check: `aLeft ≤ bRight` → `-∞ ≤ +∞` ✅. `bLeft ≤ aRight` → `3 ≤ 2` ❌.
+
+**`bLeft > aRight`** → `lo = i + 1 = 1`.
+
+**Iterasi 2:** `i = ⌊(1+1)/2⌋ = 1`, `j = 2 - 1 = 1`.
+
+- `aLeft = nums1[0] = 2`
+- `aRight = +∞` (i=m=1)
+- `bLeft = nums2[0] = 1`
+- `bRight = nums2[1] = 3`
+
+Check: `2 ≤ 3` ✅ dan `1 ≤ +∞` ✅ → **valid!**
+
+Total = 3 → **ganjil** → median = `max(2, 1) = 2` ✅
+
+---
+
+# 🔍 Trace Contoh 2: `[1,2]` dan `[3,4]`
+
+`m = 2`, `n = 2`. `half = ⌊(2+2+1)/2⌋ = ⌊5/2⌋ = 2`. `lo = 0`, `hi = 2`.
+
+**Iterasi 1:** `i = 1`, `j = 1`.
+
+- `aLeft = 1`, `aRight = 2`
+- `bLeft = 3`, `bRight = 4`
+
+Check: `1 ≤ 4` ✅, `3 ≤ 2` ❌ → **`bLeft > aRight`** → `lo = 2`.
+
+**Iterasi 2:** `i = ⌊(2+2)/2⌋ = 2`, `j = 0`.
+
+- `aLeft = nums1[1] = 2`, `aRight = +∞`
+- `bLeft = -∞`, `bRight = nums2[0] = 3`
+
+Check: `2 ≤ 3` ✅, `-∞ ≤ +∞` ✅ → **valid!**
+
+Total = 4 → **genap** → median = `(max(2, -∞) + min(+∞, 3)) / 2 = (2 + 3) / 2 = 2.5` ✅
+
+---
+
+# 🔍 Edge Case: `nums1 = []`, `nums2 = [5]`
+
+`m = 0`, `n = 1`, `half = ⌊(0+1+1)/2⌋ = 1`. `lo = 0`, `hi = 0`.
+
+`i = 0`, `j = 1`.
+
+- `aLeft = -∞`, `aRight = +∞` (kedua-dua sentinel sebab m=0)
+- `bLeft = nums2[0] = 5`, `bRight = +∞` (j=n=1)
+
+Check: `-∞ ≤ +∞` ✅, `5 ≤ +∞` ✅ → **valid!**
+
+Total = 1 → **ganjil** → median = `max(-∞, 5) = 5` ✅
+
+---
+
+# ⚡ Kompleksiti
+
+| Metrik | Nilai |
+|--------|-------|
+| **Masa** | **O(log min(m, n))** — dalam requirement O(log(m+n)) |
+| **Ruang** | **O(1)** — tiada array tambahan |
+
+---
+
+# 🔀 Alternatif: Merge dengan Two Pointers
+
+**O(m+n)** — lebih simple, tapi **tak meet requirement**.
+
+```javascript
+function findMedianSortedArrays(nums1, nums2) {
+    const merged = [];
+    let i = 0, j = 0;
+    while (i < nums1.length && j < nums2.length) {
+        if (nums1[i] <= nums2[j]) merged.push(nums1[i++]);
+        else merged.push(nums2[j++]);
+    }
+    while (i < nums1.length) merged.push(nums1[i++]);
+    while (j < nums2.length) merged.push(nums2[j++]);
+    
+    const mid = Math.floor(merged.length / 2);
+    if (merged.length % 2 === 1) return merged[mid];
+    return (merged[mid - 1] + merged[mid]) / 2;
+}
+```
+
+**Bila guna:** Kalau interviewer tak strict tentang complexity, atau untuk **verify** jawapan binary search.
+
+---
+
+# ⚠️ Kesilapan Biasa
+
+| Kesilapan | Kenapa Salah |
+|-----------|--------------|
+| **Binary search array lebih panjang** | `j` boleh jadi **negatif** atau **melebihi n** → out of bounds |
+| **Lupa infinity sentinels** | `i = 0` → `nums1[-1]` → `undefined` → comparison salah |
+| **Guna `half = ⌊(m+n)/2⌋`** | Untuk **ganjil**, bahagian kiri jadi **terlalu kecil** → median salah. Betul: `⌊(m+n+1)/2⌋` |
+| **Tak swap supaya m ≤ n** | Kalau search array panjang, `j` out of range |
+| **Check `aLeft ≤ bRight` sahaja** | Perlu **dua** check — `aLeft ≤ bRight` **dan** `bLeft ≤ aRight` |
+| **Return `max(aLeft, bLeft)` untuk genap** | Untuk genap, perlu **purata** max kiri dan min kanan |
+| **Lupa `Math.floor` untuk `i`** | JavaScript `/` bagi float → `nums1[i]` undefined |
+
+---
+
+# 🧠 Ringkasan Pantas
+
+| Bahagian | Inti Pati |
+|----------|-----------|
+| **Idea** | Jangan merge — cari potongan (cut) yang bahagi kiri/kanan betul |
+| **Syarat potongan** | `aLeft ≤ bRight` DAN `bLeft ≤ aRight` |
+| **Search** | Binary search `i` (bilangan dari nums1) — `j = half - i` automatik |
+| **Search array pendek** | Sebab `j` sentiasa dalam range `[0, n]` |
+| **`half`** | `⌊(m+n+1)/2⌋` — `+1` penting untuk kes ganjil |
+| **Sentinel** | `-∞` untuk sempadan kiri, `+∞` untuk sempadan kanan |
+| **Median ganjil** | `max(aLeft, bLeft)` |
+| **Median genap** | `(max(aLeft, bLeft) + min(aRight, bRight)) / 2` |
+| **Arah search** | `aLeft > bRight` → gerak kiri (`hi = i-1`); `bLeft > aRight` → gerak kanan (`lo = i+1`) |
+| **Complexity** | O(log min(m,n)) masa, O(1) ruang |
+| **Alternatif** | Merge two pointers O(m+n) — simple tapi tak meet requirement |

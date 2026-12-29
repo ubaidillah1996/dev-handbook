@@ -1,0 +1,563 @@
+# APIs dan HTTP — Penjelasan Penuh dengan Contoh Mudah
+
+---
+
+## 1. HTTP Methods: Safe vs Idempotent — Kenapa Penting?
+
+**Safe** = tak ubah state server. **Idempotent** = effect sama sama ada hantar sekali atau sepuluh kali.
+
+| Method | Safe? | Idempotent? |
+|--------|-------|-------------|
+| GET, HEAD, OPTIONS, TRACE | ✅ | ✅ |
+| QUERY (RFC 10008) | ✅ | ✅ |
+| PUT, DELETE | ❌ | ✅ |
+| POST, PATCH | ❌ | ❌ |
+
+**Contoh mudah:**
+- **GET** `/users/1` — baca je. Hantar 10 kali → server tetap sama. ✅ Safe + Idempotent
+- **PUT** `/users/1` dengan body `{name: "Ali"}` — hantar 10 kali → user tetap "Ali". ✅ Idempotent (tapi bukan safe — ia ubah state)
+- **DELETE** `/users/1` — hantar 10 kali → user tetap dah dipadam (kali ke-2 dapat 404, tapi state tetap sama). ✅ Idempotent
+- **POST** `/users` — hantar 10 kali → **10 user dicipta**. ❌ Bukan idempotent
+- **PATCH** `/users/1` dengan `{age: age + 1}` — hantar 10 kali → age naik 10. ❌ Bukan idempotent
+
+**Kenapa penting?** Client, proxy, load balancer **guna peraturan ni**. RFC 9110 §9.2.2 benarkan client **auto-retry** untuk idempotent request bila connection drop.
+
+**Contoh bug:** GET yang padam sesuatu, atau PUT yang increment counter — **pecahkan kontrak**. Network blip jadi **duplicate side effects**.
+
+---
+
+## 2. Macam Mana Buat POST Selamat untuk Retry?
+
+**Guna idempotency key.** Client generate key unik per operasi logik (contoh: "create this payment"), hantar dalam header.
+
+**Contoh mudah:**
+```
+POST /payments
+Idempotency-Key: abc-123-def
+{"amount": 100}
+```
+
+**Cara server berfungsi:**
+1. **Lookup key** — kalau result dah ada, return tanpa jalankan operasi lagi
+2. Kalau tak ada — **record key sebagai in progress** (unique constraint buat concurrent duplicate fail), jalankan operasi, simpan response **dalam transaction sama** dengan side effect
+3. **Reject** key yang di-reuse dengan parameter berbeza
+
+**Contoh real:** Stripe API — key up to 255 characters, compare dengan original parameters, eligible untuk removal selepas **24 jam** minimum.
+
+**Nota:** IETF draft untuk `Idempotency-Key` header wujud tapi **belum jadi RFC** — header name adalah **convention**, bukan standard.
+
+---
+
+## 3. Macam Mana Stop Dua Client Overwrite Each Other?
+
+**Guna optimistic concurrency dengan HTTP conditional requests.**
+
+**Cara:**
+1. GET response bawa **ETag** untuk version semasa
+2. Client hantar balik dalam **`If-Match`** pada PUT/PATCH
+3. Server apply change **hanya kalau version masih match**
+4. Kalau tak — return **412 Precondition Failed** — client re-read
+
+**Contoh:**
+```
+GET /orders/42
+→ 200 OK
+  ETag: "v7"
+  {"shipping_address": "Jalan A"}
+
+PATCH /orders/42
+If-Match: "v7"
+Content-Type: application/merge-patch+json
+{"shipping_address": "Jalan B"}
+
+→ 412 Precondition Failed  (kalau orang lain dah ubah ke v8)
+```
+
+**Dalam service:** Jadi **version column**:
+```sql
+UPDATE orders SET ..., version = version + 1
+WHERE id = 42 AND version = 7;
+-- 0 rows updated = conflict
+```
+
+**PUT vs PATCH:** PUT **replace seluruh** representation. PATCH **apply described change** (partial).
+
+---
+
+## 4. Status Code: 400, 409, 422, 429, 503?
+
+| Code | Maksud | Contoh |
+|------|--------|--------|
+| **400 Bad Request** | Request **malformed** | Invalid JSON — `{name: }` |
+| **422 Unprocessable Content** | Syntax okay, **content fails validation** | End date sebelum start date |
+| **409 Conflict** | Conflict dengan **state semasa** resource | Create user dengan email yang dah wujud |
+| **429 Too Many Requests** | Client hit **rate limit** | Include `Retry-After` header |
+| **503 Service Unavailable** | Server **overloaded / maintenance** | Send `Retry-After` bila tahu |
+
+**Body matters as much as code.** RFC 9457 **Problem Details** bagi error bentuk JSON standard:
+```json
+{
+  "type": "https://api.example.com/errors/insufficient-funds",
+  "title": "Insufficient Funds",
+  "status": 422,
+  "detail": "Account balance is 50, transfer amount is 100"
+}
+```
+Client boleh **branch on stable type URI** — bukan parse message.
+
+---
+
+## 5. REST, gRPC, atau GraphQL?
+
+**Pilih berdasarkan siapa call API dan macam mana:**
+
+- **REST over JSON** — **public & partner APIs**. Semua client boleh call, HTTP caching works, tooling (OpenAPI) mature.
+- **gRPC** — **internal service-to-service**. Typed contract, streaming, compact Protobuf. Browser perlu proxy atau gRPC-Web.
+- **GraphQL** — bila **banyak client screens** perlukan **different shapes** of same data. Query cost control pindah ke server — perlu depth limits, cost analysis, persisted queries.
+
+**Jawapan kuat:** Ramai sistem guna **dua** — gRPC inside, REST atau GraphQL at edge.
+
+---
+
+## 6. Endpoint untuk Kerja yang Ambil Masa (contoh: large export)?
+
+**Jangan hold request open.** Accept job, return **202 Accepted** dengan **Location header** ke status resource, run dalam background worker.
+
+**Contoh:**
+```
+POST /exports
+→ 202 Accepted
+  Location: /exports/881
+
+GET /exports/881
+→ {"status": "running", "progress": 0.4}
+
+GET /exports/881
+→ {"status": "done", "download_url": "..."}
+```
+
+Client **poll status URL** atau terima **webhook** bila siap. Job kena **idempotent + resumable** — sebab worker restart.
+
+**Kenapa:** Long synchronous requests fail sebab **load balancer idle timeouts**, **client timeouts**, dan **deploys yang drain connections** — bukan sebab kod awak.
+
+---
+
+# Databases
+
+## 7. Macam Mana B-tree Index Speed Up Query? Bila Tak Help?
+
+**B-tree** simpan keys **tersusun** — database jumpa value atau range dalam **beberapa page reads** instead of scan seluruh table.
+
+**Contoh:** Composite index `(customer_id, created_at)` serve:
+- `WHERE customer_id = ?` ✅
+- `WHERE customer_id = ? AND created_at > ?` ✅
+- `ORDER BY created_at` untuk satu customer ✅
+
+**Bila TAK help:**
+- **Skip leading column** — filter `created_at` sahaja (tak guna `customer_id`)
+- **Column wrapped dalam function** — `WHERE lower(email) = ?` (kecuali ada expression index)
+- **Filter match large share of rows** — sequential scan lebih murah (contoh: `WHERE status = 'active'` yang 95% rows)
+- **Types tak match** — paksa cast pada column (contoh: `WHERE varchar_col = 123`)
+
+**Nota:** Setiap index **perlambat writes** dan makan **space** — candidate patut cakap pasal **remove unused indexes** juga.
+
+---
+
+## 8. N+1 Query Problem — Apa & Macam Mana Catch?
+
+**Contoh mudah:**
+- 1 query load **50 orders**
+- Kemudian **50 query** untuk load customer setiap order
+- Total = **51 queries**
+
+Setiap query **laju** — jadi lulus code review. Tapi **hurt as data grows**.
+
+**Fix:** Load related data **in bulk** — join, atau second query dengan `WHERE id IN (...)`. Setiap ORM ada cara (eager loading, `include`, `select_related`).
+
+**Cara catch:**
+- **Assert query counts** dalam tests untuk list endpoints
+- **Watch traces** — N+1 muncul sebagai **ladder of identical database spans**
+
+---
+
+## 9. Transaction Isolation Levels — Apa Yang Dicegah?
+
+Setiap level **rule out lebih banyak** anomaly: **dirty reads, non-repeatable reads, phantom reads, serialization anomalies**.
+
+| Level | Non-repeatable reads | Phantoms | Serialization anomalies |
+|-------|---------------------|----------|-------------------------|
+| Read Uncommitted | allow | allow | allow |
+| Read Committed | allow | allow | allow |
+| Repeatable Read | ❌ | allow (Postgres: ❌) | allow |
+| Serializable | ❌ | ❌ | ❌ |
+
+**Postgres quirks:**
+- `READ UNCOMMITTED` **berkelakuan macam READ COMMITTED**
+- `REPEATABLE READ` **juga block phantoms** (standard allow, tapi Postgres cegah)
+
+**Penting:** Hanya **Serializable** cegah **semua** anomaly — dan ia buat begitu dengan **abort** sebahagian transaction dengan **serialization failure (40001)** → app mesti **retry seluruh transaction**.
+
+**Defaults differ:**
+- MySQL InnoDB → **REPEATABLE READ**
+- PostgreSQL → **READ COMMITTED**
+
+**Bahaya:** Code pindah antara dua DB boleh **ubah behavior tanpa raise any error**.
+
+---
+
+## 10. Optimistic vs Pessimistic Locking?
+
+| | Pessimistic | Optimistic |
+|--|------------|-----------|
+| **Cara** | `SELECT ... FOR UPDATE` before change | Version column checked in UPDATE |
+| **Writer lain** | Tunggu lock | Losers get conflict & retry |
+| **Sesuai** | Hot rows, frequent conflicts | Rare conflicts, retryable edits |
+
+**Contoh:**
+- **Pessimistic** → decrement stock pada **hot product** (conflict kerap, retry mahal). Keep transaction **short**.
+- **Optimistic** → edit profile (conflict jarang, boleh retry).
+
+**Third option untuk simple counters:**
+```sql
+UPDATE products SET stock = stock - 1 WHERE stock > 0;
+```
+**Atomic** — tak perlu read langsung. Database buat read+write dalam satu step.
+
+---
+
+## 11. Apa Yang Rosak Bila Tambah Read Replica?
+
+**Read-your-writes** rosak.
+
+**Kenapa:** Replication **asynchronous** dalam kebanyakan setup. User save change, kemudian served dari replica → nampak **old value**. Lag biasanya **milliseconds**, tapi kadang **much longer**.
+
+**Cara handle:**
+- **Send user's reads ke primary** untuk window pendek selepas write
+- **Route by consistency need** — checkout reads primary, product catalog dari replica
+- **Pass replication position** dan tunggu replica catch up
+
+**Juga:** Monitor replication lag + pull lagging replica out of rotation.
+
+---
+
+## 12. SQL atau NoSQL — Macam Mana Pilih?
+
+**Start dari access patterns dan consistency needs** — bukan dari label.
+
+- **Relational (SQL)** — data dengan **relationships**, **ad hoc queries**, **multi-row transactions** → covers most business systems
+- **Document store** — aggregates read & written as **one unit**
+- **Wide-column / key-value** — **huge write volumes** dengan queries **known in advance** (contoh: time series by device)
+
+**Elak outdated generalizations:**
+- ❌ "NoSQL is eventually consistent" — **salah** sebagai blanket statement
+- MongoDB reads from **primary by default**, supports **multi-document transactions**
+- DynamoDB offers **strongly consistent reads** as option
+
+**Jawapan lebih baik:** Name **specific guarantee** each option gives untuk queries product perlu.
+
+---
+
+# Caching dan Queues
+
+## 13. Cache-Aside, Write-Through, Write-Behind?
+
+| Pattern | Cara | Trade-off |
+|---------|------|-----------|
+| **Cache-aside** | App read cache; on miss → read DB → fill cache. Write → DB + delete cache key | Paling common. Cache boleh fail tanpa lose data |
+| **Write-through** | Write → cache **dan** DB bersama | Cache stays warm. Writes slower. Rarely read data fills cache |
+| **Write-behind** | Write → cache, flush ke DB later | Fast writes. Cache failure **loses data**. Rare outside specialized systems |
+
+**Contoh cache-aside:** User profile page. Read cache → miss → read DB → cache 60s. Update profile → write DB → delete cache key. Next read fill cache baru.
+
+---
+
+## 14. Macam Mana Cache Elak Serve Stale Data?
+
+**Combine TTL + invalidation on write** — dan **tahu race yang awak accept**.
+
+**Pilihan biasa:** **Delete** key selepas update DB.
+
+**Masalah delete-on-write:** Reader boleh miss, read old row, kemudian write ke cache **selepas** writer's delete. **TTL** bounds berapa lama stale value hidup.
+
+**Setting new value** pun boleh salah — dua writers race, **older value lands last**.
+
+**Untuk data yang tak boleh stale** (permissions, balances):
+- **Jangan cache**, atau
+- Guna **versioned keys** yang berubah bila data berubah
+
+---
+
+## 15. HTTP Caching Headers untuk API?
+
+- **`Cache-Control`** — tell browsers & CDNs whether/how long to cache
+  - `max-age=60` — cache 60 saat
+  - `private` — per-user data (jangan shared cache)
+  - `no-store` — anything sensitive (jangan cache langsung)
+- **`ETag` + `If-None-Match`** — client revalidate → **304 Not Modified** (no body)
+- **`Vary`** — response vary by request header (contoh: `Vary: Accept-Encoding`)
+
+**Bug klasik:** Shared cache simpan **personalized response**. Response yang depend pada `Authorization` header atau cookie perlu **`private`** atau **`no-store`**.
+
+RFC 9111 defines rules.
+
+---
+
+## 16. Worker Crashes Halfway Through Job — Apa Jadi?
+
+**Dengan kebanyakan queues — job runs again.**
+
+- **SQS** — message visible again after **visibility timeout**
+- **RabbitMQ** — requeue unacknowledged messages when consumer's channel closes
+- **Kafka** — redeliver from **last committed offset**
+
+Ini **at-least-once delivery** → **setiap job mesti safe to run twice**.
+
+**Tiga benda ikut:**
+1. **Acknowledge only after work done**
+2. **Make work idempotent** — processed-message table keyed by message ID, atau upserts
+3. **Cap attempts** — "poison" message (fail every time) → **dead letter queue** selepas beberapa tries
+
+---
+
+## 17. Scheduled Job Exactly Once on 10 Instances?
+
+**Jangan rely on each instance's cron** — akan jalan 10 kali.
+
+**Options (dari simplest):**
+1. **Run schedule in one place** — Kubernetes CronJob dengan `concurrencyPolicy: Forbid`, enqueue work untuk service process
+2. **Take a lock** — PostgreSQL advisory lock atau Redis lock dengan expiry. Hanya instance yang win runs the job
+3. **Enqueue with unique job key per period** — contoh `daily-report:2026-09-28`, queue drop duplicates
+
+**Amaran:** Lock dengan expiry boleh bagi **dua instances run** kalau pertama **stall past expiry** → job sendiri kena **idempotent**.
+
+---
+
+# Reliability
+
+## 18. Set Timeouts Across Chain of Service Calls?
+
+**Setiap network call dapat timeout — dan timeouts shrink as you go down.**
+
+**Contoh:** Edge bagi request **2 saat** → service 2 hops down **tak boleh** bagi 5 saat.
+
+**Cara:** **Pass deadline dengan request** (gRPC native) — setiap hop guna **what remains**.
+
+**Pilih nilai dari measured latency** — biasanya **slightly above dependency's p99**, bukan round guess.
+
+**Kenapa:** Missing timeout = **common cause** slow dependency jadi **full outage**. Threads/connections wait forever → pool empties → healthy requests queue behind.
+
+---
+
+## 19. Bila Retry Failed Call, dan Macam Mana?
+
+**Retry hanya:**
+- **Transient failures** (network blip, 503)
+- **Idempotent operations**
+- **Dengan backoff + jitter**
+
+**Flow:**
+- Fail fast on **non-transient** errors
+- Do not retry **non-idempotent** ops
+- Give up when **attempts atau deadline** run out
+- Otherwise wait with **backoff + jitter**
+
+**Exponential backoff** — spread retries out. **Jitter** — stop thousands of clients retrying in lockstep.
+
+**Penting:** Retries **at every layer multiply**. Call 3 layers deep dengan 3 attempts each → **27 hits** ke bottom service. **Retry at one layer sahaja.**
+
+**Contoh kod:**
+```javascript
+async function withRetry(fn, { attempts = 4, baseMs = 100, capMs = 2000 } = {}) {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!err.retryable || i === attempts - 1) throw err;
+      const backoff = Math.min(capMs, baseMs * 2 ** i);
+      await sleep(Math.random() * backoff);  // "full jitter"
+    }
+  }
+}
+```
+
+---
+
+## 20. Stop One Slow Dependency dari Take Down Whole Service?
+
+**Isolate + fail fast:**
+
+1. **Timeouts** — no call waits forever
+2. **Bulkheads** — separate connection pool / concurrency limit per dependency. Slow recommendations API tak boleh guna semua thread checkout path perlu
+3. **Circuit breaker** — selepas enough failures, stop calling dependency untuk cooldown period, return fallback, kemudian let trial calls through
+4. **Load shedding** — bila service sendiri saturated, reject excess requests early dengan **503** — better than accept work it cannot finish
+
+**Fallback adalah product decision:**
+- Empty recommendations widget → fine
+- Missing price → **NOT fine**
+
+---
+
+## 21. Liveness vs Readiness Checks?
+
+Menurut Kubernetes docs:
+- **Liveness** — decide when to **restart** container
+- **Readiness** — decide when it may **receive traffic**
+
+**Liveness** → *"is this process stuck?"*
+**Readiness** → *"can this instance serve right now?"*
+
+**Common mistake:** Check database dalam **liveness probe**. Bila DB blip → semua instances fail liveness **serentak** → Kubernetes restart **semua** → short outage jadi long outage.
+
+**Dependency checks** (kalau ada) → **readiness**, dan even there dengan care.
+
+---
+
+## 22. Deploy Tanpa Drop In-Flight Requests?
+
+**Handle SIGTERM properly.** Kubernetes send SIGTERM, tunggu **grace period** (default **30s**), kemudian kill.
+
+**On SIGTERM, service patut:**
+1. **Fail readiness check** — no new traffic arrives. LB ambil beberapa saat notice → keep serving briefly
+2. **Stop accepting new connections** — let in-flight requests finish
+3. **Stop pulling from queues** — finish atau release current message
+4. **Close DB pools** dan exit sebelum grace period ends
+
+**Bug biasa:** Banyak runtime **exit immediately on SIGTERM** → deploys produce **small spike of 502s** yang nobody can reproduce.
+
+---
+
+## 23. p99 Latency Doubled, Average Tak Bergerak — Investigate?
+
+**Look at slow requests themselves — bukan aggregates.** Average **hides a tail**: small share of requests got much slower.
+
+**Langkah:**
+1. **Split p99 by endpoint, instance, dependency** — satu route? satu host? satu downstream call?
+2. **Open traces** untuk requests in slow tail — metric exemplar atau trace search by duration
+3. **Typical findings:**
+   - Lock waits dalam database
+   - Cold cache selepas deploy
+   - GC pauses on one instance
+   - Connection pool exhaustion
+   - Noisy neighbor on shared hardware
+
+---
+
+# Security
+
+## 24. Backend Store Passwords Macam Mana?
+
+**Guna slow, salted password hash** — **bukan** fast hash macam SHA-256, **bukan** encryption.
+
+**OWASP Password Storage Cheat Sheet recommends:**
+1. **Argon2id** — ≥19 MiB memory, 2 iterations, 1 degree parallelism
+2. **scrypt**
+3. **bcrypt** — work factor ≥10
+4. **PBKDF2-HMAC-SHA256** — 600,000 iterations (where FIPS compliance requires)
+
+**Dua details yang separate strong answers:**
+- **bcrypt reads at most 72 bytes** of input
+- **Hashes should be upgraded on user's next successful login** bila parameters change
+
+---
+
+## 25. "We Use ORM, So SQL Injection Solved" — Betul?
+
+**Mostly, tapi tak entirely.**
+
+Parameterized queries (ORM default) keep user input out of SQL text.
+
+**Injection comes back through escape hatches:**
+- **Raw SQL** built with string formatting
+- **Dynamic `ORDER BY`** atau column names
+- **Search features** yang assemble query fragments
+
+**Identifiers (table/column names) tak boleh bound as parameters** → OWASP recommends **allowlist mapping**:
+
+```javascript
+const SORTS = { newest: "created_at DESC", price: "price ASC" };
+const orderBy = SORTS[req.query.sort] ?? SORTS.newest;  // never raw input
+const rows = await db.query(
+  `SELECT id, name FROM products WHERE category = $1 ORDER BY ${orderBy}`,
+  [req.query.category]
+);
+```
+
+---
+
+## 26. DB Password Leaked — Rotate Tanpa Downtime?
+
+**Guna dua valid credentials semasa switch:**
+
+1. **Create second user/password**
+2. **Deploy service dengan yang baru**
+3. **Confirm no connections still use old one**
+4. **Revoke old one**
+
+**Reverse order (revoke first)** → service down sampai deploy siap.
+
+**Services should read secrets from secret manager** at startup atau refresh interval — **bukan dari image** → rotation needs no code change.
+
+**Follow-up bagus:** *"How long did last rotation take?"* — team yang tak pernah rotate biasanya tak boleh buat cepat under pressure.
+
+---
+
+# Hiring Test Exercises
+
+## 27. Design URL Shortener — Apa Strong Answer Cover?
+
+- **Key generation:** counter encoded in **base62**, atau random keys dengan collision check. Kenapa sequential keys **guessable**
+- **Read path:** redirects **outnumber writes by orders of magnitude** → lookup **cached**. Pilihan **301 vs 302** affect analytics
+- **Storage:** single key-value lookup — any DB handles. **Sharding** hanya bila numbers justify
+- **Abuse:** rate limits on creation + checks for **malicious target URLs**
+
+**Weak answers:** Jump to Kafka dan 10 microservices **sebelum estimate traffic**.
+
+---
+
+## 28. Design Webhook Delivery — Apa Matters?
+
+**Reliability + trust.**
+
+- **Write each event to own table** dalam **transaction sama** dengan change yang cause it → no event lost if process dies
+- **Delivery retries with backoff** untuk hours/days. Failing endpoint **paused** + owner notified
+- **Sign each payload with HMAC** over body + timestamp. Reject **old timestamps** → block replays
+- **Events carry ID** → receivers **deduplicate** (delivery is at-least-once)
+- **Ordering not guaranteed** → each event carry enough state atau version untuk receiver ignore stale ones
+
+---
+
+## 29. Send One-Time Email ke 2 Juta Users?
+
+**As resumable batch — bukan loop dalam request.**
+
+- **Page through users by primary key** (bukan OFFSET)
+- **Enqueue jobs in chunks**
+- **Record each send in table** dengan unique constraint on `(campaign, user)` → restart **never emails anyone twice**
+- **Throttle to email provider's rate limit** — handle 429 with backoff
+- **Respect unsubscribes** checked **at send time** (bukan at enqueue time)
+- **Add a kill switch**
+
+**Candidate yang tanya "what happens if we must stop halfway?"** sebelum write code — **showing right instinct**.
+
+---
+
+## 30. Review This Handler — Apa Salah?
+
+```javascript
+app.post("/transfer", async (req, res) => {
+  const { from, to, amount } = req.body;
+  const src = await db.one("SELECT balance FROM accounts WHERE id = $1", [from]);
+  if (src.balance < amount) return res.status(400).send("insufficient funds");
+  await db.none("UPDATE accounts SET balance = balance - $1 WHERE id = $2", [amount, from]);
+  await db.none("UPDATE accounts SET balance = balance + $1 WHERE id = $2", [amount, to]);
+  res.send("ok");
+});
+```
+
+**Bugs yang strong reviewer find:**
+
+1. **No check caller owns `from` account** — sesiapa boleh transfer dari akaun orang lain
+2. **No validation `amount` positive number** — boleh transfer negative amount (reverse!)
+3. **Two updates not in a transaction** — crash between them → **duit hilang**
+4. **Balance check + debit race** — dua concurrent transfers boleh **overdraw**. Fix: `SELECT ... FOR UPDATE` atau conditional update
+5. **No idempotency key** — client retry → **duit dihantar dua kali**
