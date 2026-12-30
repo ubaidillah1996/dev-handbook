@@ -1,0 +1,14 @@
+## 9 TOPIK UTAMA 
+
+1. ARRAYS & HASHING [ ]
+2. TWO POINTERS [ ]
+3. SLIDING WINDOWS [ ]
+4. LINKED LIST [ ]
+5. BINARY SEARCH [ ]
+6. STACKS [ ]
+7. TREES [ ]
+8. HEAPS & PRIORITY QUEUES [ ]
+9. GRAPHS [ ]
+
+skip: DP, BIT MANIPULATION, TRIES - sebab nisbah muncul dalam iv adalah 1:50
+
