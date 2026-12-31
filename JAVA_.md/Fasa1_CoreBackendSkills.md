@@ -1,9 +1,9 @@
 ## API DESIGN 
 
-1. REST - resource modelling, HTTP verbs, status code [ ]
-2. Save VS idempotent - GET/PUT/DELETE idempotent; POST/PATCH tak [ ]
-3. Idempotency Key - untuk POST yang selamat untuk retry function (Stripe Pattern) [ ]
-4. Optimistic concurrency - Etag / if- Match / Version column [ ]
+1. REST - resource modelling, HTTP verbs, status code [X]
+2. Save VS idempotent - GET/PUT/DELETE idempotent; POST/PATCH tak [X]
+3. Idempotency Key - untuk POST yang selamat untuk retry function (Stripe Pattern) [X]
+4. Optimistic concurrency - Etag / if- Match / Version column [X]
 5. Versioning - URL vs header, deprecation [ ]
 6. Error - RFC 9547 Problem Details, jangan leak stack trace [ ]
 7. Pagination - offset VS keyset, cap limit, stable sort dengan tiebreaker  [ ]
