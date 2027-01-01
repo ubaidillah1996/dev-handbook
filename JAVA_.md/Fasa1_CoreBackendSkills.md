@@ -5,10 +5,10 @@
 3. Idempotency Key - untuk POST yang selamat untuk retry function (Stripe Pattern) [X]
 4. Optimistic concurrency - Etag / if- Match / Version column [X]
 5. Versioning - URL vs header, deprecation [X]
-6. Error - RFC 9457 Problem Details, jangan leak stack trace [ ]
-7. Pagination - offset VS keyset, cap limit, stable sort dengan tiebreaker  [ ]
-8. Filtering / Sorting - Whitelist columns, validate dengan schema [ ]
-9. Long-running work - 202 Accepted + status URL + backrground worker [ ]
+6. Error - RFC 9457 Problem Details, jangan leak stack trace [X]
+7. Pagination - offset VS keyset, cap limit, stable sort dengan tiebreaker  [X]
+8. Filtering / Sorting - Whitelist columns, validate dengan schema [X]
+9. Long-running work - 202 Accepted + status URL + backrground worker [X]
 
 ## DATABASE (POSTGRESQL -FOKUS UTAMA)
 
